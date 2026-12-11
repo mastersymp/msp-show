@@ -14,7 +14,7 @@ const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
 
 // ---------------------------------------------------------------- per-computer preferences
 
-const DEFAULT_PREFS = { goGuardMs: 400, confirmQuit: true, followPlayhead: true, splash: true, dmxRate: 40, autoConnect: true, seenHelp: false };
+const DEFAULT_PREFS = { goGuardMs: 400, confirmQuit: true, followPlayhead: true, splash: true, dmxRate: 40, autoConnect: true, seenHelp: false, inspectorPos: 'under', showStage: true };
 let prefs = { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem('msp-prefs') || '{}') };
 function savePrefs() { localStorage.setItem('msp-prefs', JSON.stringify(prefs)); }
 let keymap = mergeKeymap(JSON.parse(localStorage.getItem('msp-keymap') || 'null'));
@@ -1453,6 +1453,10 @@ async function renderSettings() {
         <label>Theme <select id="ui-theme">
           ${[['system', 'Match my computer'], ['dark', 'Dark'], ['light', 'Light']].map(([v, n]) => `<option value="${v}" ${uiTheme() === v ? 'selected' : ''}>${n}</option>`).join('')}
         </select></label>
+        <label><input type="checkbox" id="pref-showStage" ${prefs.showStage !== false ? 'checked' : ''}/> Show the stage view on the Show page</label>
+        <label>Cue info <select id="pref-inspectorPos">
+          ${[['under', 'Full width under the waveform'], ['swap', 'Swap with the waveform (Waveform / Cue info toggle)'], ['side', 'Beside the cue list']].map(([v, n]) => `<option value="${v}" ${prefs.inspectorPos === v ? 'selected' : ''}>${n}</option>`).join('')}
+        </select></label>
       </div>`, 'Saved on this computer.')}
     ${sec('keys', 'Keyboard shortcuts', renderKeymapTable(), 'Click a shortcut to remove it, or <b>+</b> to add a new key. Saved on this computer. While ● Rec is armed, keys 1-9 always drop scenes 1-9.')}
     ${sec('about', 'About', `
@@ -1561,7 +1565,7 @@ function uiLoop() {
   const stg = S.show.stage || DEFAULT_STAGE;
   if (S.show.fixtures.some((f) => !f.stage)) { if (S.show.fixtures.some((f) => f.stage)) defaultPlacementAppend(); else defaultPlacement(S.show.fixtures); }
   if ($('#tab-stage').classList.contains('active')) stageView.draw(S.show.fixtures, S.lastFrame, stg);
-  else if ($('#tab-show').classList.contains('active')) miniStage.draw(S.show.fixtures, S.lastFrame, stg);
+  else if ($('#tab-show').classList.contains('active') && prefs.showStage !== false) miniStage.draw(S.show.fixtures, S.lastFrame, stg);
   else if ($('#tab-live').classList.contains('active')) liveStage.draw(S.show.fixtures, S.lastFrame, stg);
   else if ($('#tab-scenes').classList.contains('active')) fxStage.draw(S.show.fixtures, S.previewFrame || S.lastFrame, stg);
   requestAnimationFrame(uiLoop);
@@ -1652,6 +1656,9 @@ function runAction(id, e) {
     case 'tabShow': showTab('show'); return true;
     case 'tabLive': showTab('live'); return true;
     case 'tapTempo': tap(); return true;
+    case 'toggleInfo':
+      if (prefs.inspectorPos !== 'swap') return false;
+      setTlView(tlView === 'info' ? 'wave' : 'info'); return true;
     case 'sandbox': S.sandbox ? leaveSandbox(true) : enterSandbox(); return true;
     case 'releaseLive': releaseAllLive(); return true;
     case 'tabScenes': showTab('scenes'); return true;
@@ -1707,6 +1714,7 @@ function onKeyUp(e) {
 
 function onKey(e) {
   if (capturing) { captureKey(e); return; }
+  if (!$('#ctxmenu').classList.contains('hidden')) { if (e.key === 'Escape') { e.preventDefault(); closeMenu(); return; } closeMenu(); }
   if (liveCapture) { captureLiveKey(e); return; }
   if (!$('#help').classList.contains('hidden') && e.key === 'Escape' && !e.repeat) { e.preventDefault(); closeHelp(); return; }
   const combo = comboFromEvent(e);
@@ -1858,6 +1866,17 @@ function wireEvents() {
     S.standbyEnd = false;
     if (S.selectedCueId !== tr.dataset.id) { S.selectedCueId = tr.dataset.id; S.selectedEventId = null; if (S.preview) setPreview(true); renderAll(); }
   });
+  $('#cuelist-scroll').addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr) { emptyListMenu(e); return; }
+    const c = cueById(tr.dataset.id); if (!c) return;
+    if (S.selectedCueId !== c.id) { S.selectedCueId = c.id; S.selectedEventId = null; S.standbyEnd = false; renderAll(); }
+    cueMenu(e, c);
+  });
+  window.addEventListener('mousedown', (e) => { if (!e.target.closest('#ctxmenu')) closeMenu(); }, true);
+  window.addEventListener('blur', closeMenu);
+  window.addEventListener('resize', closeMenu);
   $('#cuelist tbody').addEventListener('dblclick', (e) => {
     const tr = e.target.closest('tr[data-id]');
     if (tr) { const c = cueById(tr.dataset.id); if (c) fireCue(c); }
@@ -1915,6 +1934,11 @@ function wireEvents() {
   });
   timeline.follow = timeline.followPref = prefs.followPlayhead;
   $('#tl-scene').addEventListener('change', (e) => { S.tlScene = e.target.value; S.tlSceneUser = true; });
+  $('#insp-pos').addEventListener('change', (e) => setInspectorPos(e.target.value));
+  $('#tl-view').addEventListener('click', (e) => { if (e.target.dataset.view) setTlView(e.target.dataset.view); });
+  applyInspectorPos();
+  applyShowStage();
+  $('#show-stage-toggle').addEventListener('change', (e) => { prefs.showStage = e.target.checked; savePrefs(); applyShowStage(); });
   S.tlSnap = localStorage.getItem('msp-tl-snap') === '1';
   S.tlGrid = localStorage.getItem('msp-tl-grid') || '0.5';
   $('#tl-snap').addEventListener('change', (e) => { S.tlSnap = e.target.checked; localStorage.setItem('msp-tl-snap', S.tlSnap ? '1' : '0'); applyTimelineSnap(); timeline.draw(); });
@@ -2140,6 +2164,7 @@ function wireEvents() {
     else if (t.id === 'au-ltclevel') { mutate(() => { a.ltcLevelDb = Number(t.value); }, { render: false }); audio.applySettings({ ltcLevelDb: a.ltcLevelDb }); }
     else if (t.id === 'def-fade') { mutate(() => { S.show.settings.defaultFade = Math.max(0, Number(t.value) || 0); }, { render: false }); $('#tl-fade').value = S.show.settings.defaultFade; }
     else if (t.id === 'ui-theme') setUiTheme(t.value);
+    else if (t.id === 'pref-inspectorPos') setInspectorPos(t.value);
     else if (t.id && t.id.startsWith('pref-')) {
       const k = t.id.slice(5);
       if (k === 'goGuard') prefs.goGuardMs = t.checked ? Math.max(100, Number($('#pref-goGuardMs').value) || 400) : 0;
@@ -2147,6 +2172,7 @@ function wireEvents() {
       else if (k === 'dmxRate') { prefs.dmxRate = Number(t.value); if (S.show.settings.output.type !== 'none') connectOutput(); }
       else prefs[k] = t.checked;
       savePrefs();
+      if (k === 'showStage') applyShowStage();
       if (k === 'followPlayhead') timeline.follow = timeline.followPref = prefs.followPlayhead;
     }
     else if (t.id === 'def-stop') mutate(() => { S.show.settings.stopFade = Math.max(0, Number(t.value) || 0); }, { render: false });
@@ -2288,6 +2314,108 @@ function wireStage() {
     markDirty();
   });
 }
+
+// ---------------------------------------------------------------- right-click menu
+
+function openMenu(x, y, items) {
+  const m = $('#ctxmenu');
+  m.innerHTML = items.map((it, i) => {
+    if (it === '-') return '<hr />';
+    if (it.header) return `<div class="hd">${esc(it.header)}</div>`;
+    return `<button data-i="${i}" ${it.disabled ? 'disabled' : ''} class="${it.danger ? 'danger' : ''}"><span class="ck">${it.checked ? '✓' : ''}</span>${esc(it.label)}${it.key ? `<span class="kb">${esc(it.key)}</span>` : ''}</button>`;
+  }).join('');
+  m.classList.remove('hidden');
+  const r = m.getBoundingClientRect();
+  m.style.left = `${Math.min(x, window.innerWidth - r.width - 6)}px`;
+  m.style.top = `${Math.min(y, window.innerHeight - r.height - 6)}px`;
+  m.onclick = (e) => {
+    const b = e.target.closest('button[data-i]'); if (!b) return;
+    closeMenu();
+    items[Number(b.dataset.i)].run();
+  };
+}
+function closeMenu() { $('#ctxmenu').classList.add('hidden'); }
+
+function duplicateCue(c) {
+  mutate(() => {
+    const copy = JSON.parse(JSON.stringify(c));
+    copy.id = uid('cue'); copy.number = nextCueNumber(); copy.name = `${c.name} copy`;
+    (copy.events || []).forEach((e) => { e.id = uid('ev'); });
+    cues().splice(cueIndex(c.id) + 1, 0, copy);
+    S.selectedCueId = copy.id; S.standbyEnd = false;
+  });
+}
+
+function cueMenu(e, c) {
+  const k = (id) => (keymap[id] && keymap[id][0] ? formatCombo(keymap[id][0], IS_MAC) : '');
+  const i = cueIndex(c.id);
+  const audioCue = c.type === 'audio';
+  const playing = S.runs.has(c.id);
+  const items = [
+    { label: playing ? 'Restart now' : 'Fire now', run: () => fireCue(c) },
+    ...(audioCue ? [{ label: 'Play from cursor', run: () => fireCue(c, S.cursor.get(c.id) || 0), disabled: !(S.cursor.get(c.id) > 0) }] : []),
+    ...(playing ? [{ label: 'Stop this cue', run: () => audio.stop(S.runs.get(c.id), Number(S.show.settings.stopFade) || 0) }] : []),
+    { label: 'Set as standby', run: () => { S.selectedCueId = c.id; S.standbyEnd = false; renderAll(); } },
+    '-',
+    { label: 'Rename', run: () => { S.selectedCueId = c.id; renderAll(); setTimeout(() => { const inp = $('#inspector .cname'); if (inp) { if (prefs.inspectorPos === 'swap') setTlView('info'); inp.focus(); inp.select(); } }, 30); } },
+    { label: 'Duplicate', run: () => duplicateCue(c) },
+    ...(audioCue ? [
+      { label: 'Replace file…', run: async () => { const [p] = await window.msp.openAudioDialog(); if (p) { mutate(() => { c.file = p; c.duration = 0; }); ensureLoaded(c); } } },
+      { label: IS_MAC ? 'Show in Finder' : 'Show in Explorer', run: () => window.msp.reveal(c.file) },
+      { label: 'Send SMPTE timecode', checked: !!c.timecode?.enabled, run: () => mutate(() => { c.timecode = { ...(c.timecode || {}), enabled: !c.timecode?.enabled }; }) },
+      { label: 'Clear lighting timeline', disabled: !(c.events || []).length, run: () => { if (confirm(`Remove all ${c.events.length} lighting markers from "${c.name}"?`)) mutate(() => { c.events = []; S.selectedEventId = null; }); } },
+    ] : []),
+    '-',
+    { header: 'Then' },
+    ...[['none', 'Wait for GO'], ['continue', 'Auto-continue (with next)'], ['follow', 'Auto-follow (after this)']]
+      .map(([v, n]) => ({ label: n, checked: (c.follow || 'none') === v, run: () => mutate(() => { c.follow = v; }) })),
+    '-',
+    { header: 'Insert after' },
+    { label: 'Audio cue…', run: async () => { S.selectedCueId = c.id; addAudioFiles(await window.msp.openAudioDialog()); } },
+    { label: 'Light cue', run: () => { S.selectedCueId = c.id; addLightCue(); } },
+    { label: 'Stop cue', run: () => { S.selectedCueId = c.id; addStopCue(); } },
+    '-',
+    { label: 'Move up', key: k('moveCueUp'), disabled: i <= 0, run: () => { S.selectedCueId = c.id; moveSelectedCue(-1); } },
+    { label: 'Move down', key: k('moveCueDown'), disabled: i >= cues().length - 1, run: () => { S.selectedCueId = c.id; moveSelectedCue(1); } },
+    { label: 'Delete', danger: true, key: k('deleteItem'), run: () => { S.selectedCueId = c.id; deleteSelectedCue(); } },
+  ];
+  openMenu(e.clientX, e.clientY, items);
+}
+
+function emptyListMenu(e) {
+  openMenu(e.clientX, e.clientY, [
+    { label: 'Add audio cue…', run: async () => addAudioFiles(await window.msp.openAudioDialog()) },
+    { label: 'Add light cue', run: addLightCue },
+    { label: 'Add stop cue', run: addStopCue },
+  ]);
+}
+
+// ---------------------------------------------------------------- cue info placement (per computer)
+
+let tlView = 'wave';
+function applyInspectorPos() {
+  const pos = ['under', 'swap', 'side'].includes(prefs.inspectorPos) ? prefs.inspectorPos : 'under';
+  const insp = $('#inspector');
+  $(`#insp-slot-${pos}`).appendChild(insp);
+  document.body.classList.remove('insp-under', 'insp-swap', 'insp-side');
+  document.body.classList.add(`insp-${pos}`);
+  $('#insp-pos').value = pos;
+  if ($('#pref-inspectorPos')) $('#pref-inspectorPos').value = pos;
+  $('#tl-view').classList.toggle('hidden', pos !== 'swap');
+  setTlView(pos === 'swap' ? tlView : 'wave');
+}
+function setTlView(v) {
+  tlView = v;
+  $('#timeline-panel').classList.toggle('view-info', v === 'info');
+  $$('#tl-view button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  if (v === 'wave') requestAnimationFrame(() => timeline && timeline.draw());
+}
+function applyShowStage() {
+  document.body.classList.toggle('no-stage', prefs.showStage === false);
+  $('#show-stage-toggle').checked = prefs.showStage !== false;
+  if ($('#pref-showStage')) $('#pref-showStage').checked = prefs.showStage !== false;
+}
+function setInspectorPos(pos) { prefs.inspectorPos = pos; savePrefs(); applyInspectorPos(); }
 
 // ---------------------------------------------------------------- appearance (per computer, not per show)
 

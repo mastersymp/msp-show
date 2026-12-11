@@ -224,6 +224,31 @@ app.whenReady().then(async () => {
     for (let i = 0; i < 12; i++) { await sleep(90); if (last) tlSeen.add(`${last[1]}/${last[3]}`); }
     check('timeline chase block plays over the looks', tlSeen.has('255/0') && tlSeen.has('0/255'), [...tlSeen].join(' '));
     await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/timeline-snap.png', img.toPNG()));
+    await js(`(() => { const sel = document.querySelector('#insp-pos'); sel.value = 'swap'; sel.dispatchEvent(new Event('change')); document.querySelector('#tl-view button[data-view="info"]').click(); })()`);
+    await sleep(250);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/layout-swap-info.png', img.toPNG()));
+    const swapOk = await js(`getComputedStyle(document.querySelector('#tl-canvas')).display === 'none' && document.querySelector('#inspector').offsetHeight > 50`);
+    check('swap layout shows cue info in place of the waveform', swapOk);
+    await js(`(() => { document.querySelector('#tl-view button[data-view="wave"]').click(); const sel = document.querySelector('#insp-pos'); sel.value = 'under'; sel.dispatchEvent(new Event('change')); })()`);
+    await sleep(200);
+    {
+      const rr = await js(`(() => { const b = document.querySelector('#cuelist tbody tr').getBoundingClientRect(); return { x: Math.round(b.left + 120), y: Math.round(b.top + b.height / 2) }; })()`);
+      win.webContents.sendInputEvent({ type: 'mouseDown', x: rr.x, y: rr.y, button: 'right', clickCount: 1 });
+      win.webContents.sendInputEvent({ type: 'mouseUp', x: rr.x, y: rr.y, button: 'right', clickCount: 1 });
+      await sleep(250);
+      await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/context-menu.png', img.toPNG()));
+      const n0 = await js(`window.__msp.S.show.cues.length`);
+      await js(`[...document.querySelectorAll('#ctxmenu button')].find((b) => b.textContent.trim() === 'Duplicate').click()`);
+      await sleep(200);
+      const n1 = await js(`window.__msp.S.show.cues.length`);
+      check('right-click menu duplicates a cue', n1 === n0 + 1, `${n0} -> ${n1}`);
+      await js(`window.__msp.mutate(() => { window.__msp.S.show.cues.splice(1, 1); window.__msp.S.selectedCueId = window.__msp.S.show.cues[0].id; })`);
+    }
+    await js(`document.querySelector('#show-stage-toggle').click()`);
+    await sleep(200);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/layout-no-stage.png', img.toPNG()));
+    check('stage view toggles off on the Show page', await js(`getComputedStyle(document.querySelector('#right-col')).display === 'none'`));
+    await js(`document.querySelector('#show-stage-toggle').click()`);
     await js(`window.__msp.stopAll(0)`);
     // drag a timeline marker and check the guide shows and it lands on the grid
     const r = await js(`(() => { const t = window.__msp.timeline, b = t.canvas.getBoundingClientRect(); return { x: b.left + t.tx(2.5), y: b.bottom - 10, l: b.left, w: b.width, dur: t.viewDur, vs: t.viewStart }; })()`);

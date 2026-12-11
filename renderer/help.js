@@ -22,6 +22,7 @@ export const HELP_SECTIONS = [
         <li><b>Light cue</b> fades the stage to a look over a set time. It takes over from any song timeline that is running.</li>
         <li><b>Stop cue</b> fades out all audio. The lights hold.</li>
       </ul>
+      <p><b>Right-click</b> a cue for quick actions: fire it, rename, duplicate, replace the file, show it in Finder, turn SMPTE on or off, set what happens next, insert a new cue after it, move it or delete it. Right-click empty space in the list to add a cue.</p>
       <p><b>Then</b> controls what happens next. <i>Auto-continue</i> fires the next cue at the same time, for example a song together with a light cue. <i>Auto-follow</i> fires the next cue when this one finishes, so songs can run back to back.</p>
       <p><b>Pause</b> (P) holds all audio and the lights freeze with it. <b>Stop all</b> (.) fades out the audio. <b>Panic</b> (Esc) stops all audio in 0.3 s. <b>Blackout</b> (B) and the <b>GM</b> (grand master) fader only affect intensity and colour channels, so moving heads don't swing home.</p>
       <p>Click anywhere on a playing song's waveform to jump there. The lights snap to the right look for that moment.</p>`,
@@ -36,6 +37,7 @@ export const HELP_SECTIONS = [
         <li><b>Move a marker:</b> drag it, or select it and press ← → to nudge by 0.1 s (hold ⇧ for 1 s). You can also type an exact time in the list below.</li>
         <li><b>Delete:</b> right-click a marker, or select it and press ⌫.</li>
         <li><b>Zoom:</b> ⌘-scroll (Ctrl-scroll on Windows) or the − + buttons. Plain scroll moves along the song.</li>
+        <li><b>Layout:</b> the menu at the right of the timeline toolbar puts the cue info <i>under the waveform</i> (full width), <i>swaps</i> it with the waveform (toggle with the Waveform / Cue info buttons or I), or puts it <i>beside the cue list</i>. Untick <b>Stage view</b> above the cue list to hide the stage for audio-only shows. Both are saved on this computer and also in Settings → Appearance.</li>
         <li><b>Programming without playing:</b> with the song stopped, click to set the blue dashed cursor, then tick <b>Live preview</b> to see the look at that point on the rig and the virtual stage. <b>▶ From cursor</b> plays from there. While a song is playing or paused, the lights always follow the song, and clicking the waveform jumps the song to that point (Live preview does nothing then).</li>
       </ul>
       <p>A look only changes the channels it contains. Anything it doesn't touch keeps its previous level, so you can layer a "movers only" look over a colour wash.</p>`,
