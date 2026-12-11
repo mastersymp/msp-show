@@ -36,7 +36,7 @@ export const HELP_SECTIONS = [
         <li><b>Move a marker:</b> drag it, or select it and press ← → to nudge by 0.1 s (hold ⇧ for 1 s). You can also type an exact time in the list below.</li>
         <li><b>Delete:</b> right-click a marker, or select it and press ⌫.</li>
         <li><b>Zoom:</b> ⌘-scroll (Ctrl-scroll on Windows) or the − + buttons. Plain scroll moves along the song.</li>
-        <li><b>Programming without playing:</b> with the song stopped, click to set the blue dashed cursor, then tick <b>Live preview</b> to see the look at that point on the rig and the virtual stage. <b>▶ From cursor</b> plays from there. While a song is playing, the lights always follow the song, and clicking the waveform jumps the song to that point (Live preview does nothing then).</li>
+        <li><b>Programming without playing:</b> with the song stopped, click to set the blue dashed cursor, then tick <b>Live preview</b> to see the look at that point on the rig and the virtual stage. <b>▶ From cursor</b> plays from there. While a song is playing or paused, the lights always follow the song, and clicking the waveform jumps the song to that point (Live preview does nothing then).</li>
       </ul>
       <p>A look only changes the channels it contains. Anything it doesn't touch keeps its previous level, so you can layer a "movers only" look over a colour wash.</p>`,
   },

@@ -1550,9 +1550,11 @@ function uiLoop() {
   $('#pause-btn').textContent = runs.length && runs.every((r) => r.paused) ? 'Resume' : 'Pause';
   $('#tl-record').classList.toggle('armed', S.record);
   // Live preview only applies while nothing plays; say so instead of looking broken.
-  const playingNow = runs.some((r) => !r.paused);
-  $('#tl-preview-wrap').classList.toggle('dim', playingNow);
-  $('#tl-following').classList.toggle('hidden', !playingNow);
+  // A paused song still owns the lights: clicking moves its position and the lights follow it.
+  const songLoaded = runs.length > 0;
+  $('#tl-preview-wrap').classList.toggle('dim', songLoaded);
+  $('#tl-following').classList.toggle('hidden', !songLoaded);
+  if (songLoaded) $('#tl-following').textContent = runs.every((r) => r.paused) ? 'Paused: lights follow the song position' : 'Playing: lights follow the song';
   renderCueListStatus();
   updateMonitor();
   updateLiveUi();
