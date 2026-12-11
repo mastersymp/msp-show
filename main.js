@@ -83,7 +83,7 @@ function buildMenu() {
         { label: 'How to Use MSP StageQ', accelerator: 'F1', registerAccelerator: false, click: () => sendMenu('help') },
         { label: 'Keyboard Shortcuts', click: () => sendMenu('shortcuts') },
         { type: 'separator' },
-        { label: 'MSP StageQ on GitHub', click: () => shell.openExternal('https://github.com/mastersymp/msp-show') },
+        { label: 'MSP StageQ on GitHub', click: () => shell.openExternal('https://github.com/mastersymp/msp-stage-q') },
       ],
     },
   ];
