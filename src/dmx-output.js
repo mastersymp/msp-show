@@ -37,7 +37,7 @@ function buildArtDmxPacket(frame, universe, sequence) {
 }
 
 // sACN / E1.31 data packet. universe is 1-63999.
-function buildSacnPacket(frame, universe, sequence, cid, sourceName = 'MSP Show', priority = 100) {
+function buildSacnPacket(frame, universe, sequence, cid, sourceName = 'MSP StageQ', priority = 100) {
   const buf = Buffer.alloc(638);
   // Root layer
   buf.writeUInt16BE(0x0010, 0);
@@ -194,6 +194,7 @@ class DmxOutputManager {
       this.driver = null;
       return this.status(msg);
     }
+    this.rateHz = Math.max(1, Math.min(44, Number(config.rateHz) || 40));
     this.timer = setInterval(() => this.tick(), Math.round(1000 / this.rateHz));
     return this.status();
   }

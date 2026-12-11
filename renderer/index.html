@@ -3,11 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:" />
-  <title>MSP Show</title>
+  <title>MSP StageQ</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+  <div id="splash">
+    <div class="lockA">
+      <img class="mlogo" src="brand/msp-logo.png" alt="MSP" />
+      <i class="vbar"></i>
+      <div class="aw"><b>STAGE<em>Q</em></b><span>PLAYBACK · LIGHTING · TIMECODE</span></div>
+    </div>
+  </div>
   <header id="topbar">
+    <div class="brand" title="MSP StageQ"><img class="mlogo" src="brand/msp-logo.png" alt="MSP" /><i class="lrule"></i><span class="mword">STAGE<em>Q</em></span></div>
     <button id="go-btn" title="GO (Space)">GO</button>
     <div id="standby">
       <div class="label">Standby</div>
@@ -38,6 +46,7 @@
     <button data-tab="settings">Settings</button>
     <div class="spacer"></div>
     <span id="showname"></span>
+    <button id="help-btn" title="How to Use (F1)">? Help</button>
   </nav>
 
   <main>
@@ -123,6 +132,21 @@
       <div class="panel" id="settings-panel"></div>
     </section>
   </main>
+
+  <div id="help" class="hidden">
+    <div class="help-card">
+      <div class="help-head">
+        <div class="brand"><img class="mlogo" src="brand/msp-logo.png" alt="MSP" /><i class="lrule"></i><span class="mword">STAGE<em>Q</em></span></div>
+        <h1>How to Use</h1>
+        <div class="spacer"></div>
+        <button id="help-close">Close</button>
+      </div>
+      <div class="help-main">
+        <nav id="help-toc"></nav>
+        <div id="help-body"></div>
+      </div>
+    </div>
+  </div>
 
   <div id="toast"></div>
   <script type="module" src="app.js"></script>

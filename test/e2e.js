@@ -44,6 +44,10 @@ app.whenReady().then(async () => {
   win.webContents.on('console-message', (_e, level, message) => { if (level >= 2) logs.push(message); });
   const js = (code) => win.webContents.executeJavaScript(code);
   try {
+    await sleep(800);
+    const helpOpen = await js(`!document.querySelector('#help').classList.contains('hidden')`);
+    check('How to Use opens on first launch', helpOpen);
+    await js(`document.querySelector('#help-close').click()`);
     await js(`(async () => {
       const m = window.__msp, S = m.S;
       m.mutate(() => {
@@ -74,6 +78,12 @@ app.whenReady().then(async () => {
     await sleep(1500); // ~3.3s -> mid fade to blue
     check('mid crossfade at ~3.3s', last && last[1] > 0 && last[1] < 255 && last[3] > 0 && last[3] < 255, last && `[${last[0]},${last[1]},${last[3]}]`);
     await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/playing.png', img.toPNG()));
+    await js(`document.documentElement.dataset.theme = 'light'`);
+    await sleep(150);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/playing-light.png', img.toPNG()));
+    await js(`document.documentElement.dataset.theme = 'dark'`);
+    await sleep(150);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/playing-dark.png', img.toPNG()));
     await js(`document.querySelector('#tabs button[data-tab="stage"]').click()`);
     await sleep(250);
     await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/stage-live.png', img.toPNG()));
@@ -97,6 +107,28 @@ app.whenReady().then(async () => {
     await js(`document.querySelector('#tabs button[data-tab="scenes"]').click(); window.__msp.S.selectedSceneId='red';`);
     await sleep(300);
     await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/tab-scenes.png', img.toPNG()));
+    // Settings: rebind GO to Enter via the shortcuts editor and check it fires.
+    await js(`document.querySelector('#tabs button[data-tab="settings"]').click()`);
+    await sleep(500);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/settings.png', img.toPNG()));
+    await js(`document.querySelector('tr[data-action="go"] button.kbd.add').click()`);
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+    await sleep(200);
+    const km = await js(`JSON.parse(localStorage.getItem('msp-keymap')).go`);
+    check('shortcut rebinding saves', Array.isArray(km) && km.includes('Enter'), JSON.stringify(km));
+    await js(`document.querySelector('#tabs button[data-tab="show"]').click(); window.__msp.S.selectedCueId = window.__msp.S.show.cues[0].id; window.__msp.S.standbyEnd = false; window.__msp.renderAll();`);
+    await sleep(600);
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+    await sleep(500);
+    const runsAfterEnter = await js(`window.__msp.S.runs.size`);
+    check('rebound key fires GO', runsAfterEnter === 1, `runs=${runsAfterEnter}`);
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    await sleep(600);
+    check('Esc panics', (await js(`window.__msp.S.runs.size`)) === 0);
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'F1' });
+    await sleep(300);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/help.png', img.toPNG()));
+    check('F1 opens help', await js(`!document.querySelector('#help').classList.contains('hidden')`));
     check('no renderer errors', logs.length === 0, logs.join(' | '));
   } catch (e) {
     check('exception', false, e.stack || String(e));

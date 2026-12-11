@@ -13,14 +13,16 @@ function createWindow() {
     height: 900,
     minWidth: 1100,
     minHeight: 700,
-    backgroundColor: '#15171c',
-    title: 'MSP Show',
+    backgroundColor: '#0e0e0b',
+    title: 'MSP StageQ',
+    icon: path.join(__dirname, 'renderer', 'brand', 'icon-256.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       // A show must keep running (audio + DMX) when the window is in the background.
       backgroundThrottling: false,
+      additionalArguments: [`--msp-version=${app.getVersion()}`],
     },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
@@ -38,7 +40,20 @@ function sendMenu(cmd) { if (win) win.webContents.send('menu', cmd); }
 function buildMenu() {
   const isMac = process.platform === 'darwin';
   const template = [
-    ...(isMac ? [{ role: 'appMenu' }] : []),
+    ...(isMac ? [{
+      label: app.name,
+      submenu: [
+        { role: 'about' },
+        { type: 'separator' },
+        { label: 'Settings…', accelerator: 'CmdOrCtrl+,', registerAccelerator: false, click: () => sendMenu('settings') },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    }] : []),
     {
       label: 'File',
       submenu: [
@@ -49,7 +64,7 @@ function buildMenu() {
         { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', click: () => sendMenu('save-as') },
         { type: 'separator' },
         { label: 'Add Audio Cues…', accelerator: 'CmdOrCtrl+Shift+A', click: () => sendMenu('add-audio') },
-        ...(isMac ? [] : [{ type: 'separator' }, { role: 'quit' }]),
+        ...(isMac ? [] : [{ type: 'separator' }, { label: 'Settings…', accelerator: 'CmdOrCtrl+,', registerAccelerator: false, click: () => sendMenu('settings') }, { type: 'separator' }, { role: 'quit' }]),
       ],
     },
     { role: 'editMenu' },
@@ -62,6 +77,15 @@ function buildMenu() {
     },
     { role: 'viewMenu' },
     { role: 'windowMenu' },
+    {
+      role: 'help',
+      submenu: [
+        { label: 'How to Use MSP StageQ', accelerator: 'F1', registerAccelerator: false, click: () => sendMenu('help') },
+        { label: 'Keyboard Shortcuts', click: () => sendMenu('shortcuts') },
+        { type: 'separator' },
+        { label: 'MSP StageQ on GitHub', click: () => shell.openExternal('https://github.com/mastersymp/msp-stage-q') },
+      ],
+    },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -90,7 +114,7 @@ ipcMain.handle('show:open', async () => {
   const r = await dialog.showOpenDialog(win, {
     title: 'Open show',
     properties: ['openFile'],
-    filters: [{ name: 'MSP Show', extensions: ['mspshow', 'json'] }],
+    filters: [{ name: 'MSP StageQ show', extensions: ['stageq', 'mspshow', 'json'] }],
   });
   if (r.canceled || !r.filePaths[0]) return null;
   const text = await fs.readFile(r.filePaths[0], 'utf8');
@@ -102,8 +126,8 @@ ipcMain.handle('show:save', async (_e, { filePath, data, saveAs }) => {
   if (!target || saveAs) {
     const r = await dialog.showSaveDialog(win, {
       title: 'Save show',
-      defaultPath: target || 'Untitled.mspshow',
-      filters: [{ name: 'MSP Show', extensions: ['mspshow'] }],
+      defaultPath: target || 'Untitled.stageq',
+      filters: [{ name: 'MSP StageQ show', extensions: ['stageq'] }],
     });
     if (r.canceled || !r.filePath) return null;
     target = r.filePath;
@@ -144,6 +168,12 @@ app.whenReady().then(() => {
   });
   session.defaultSession.setPermissionCheckHandler((_wc, permission) =>
     permission === 'media' || permission === 'speaker-selection');
+  app.setAboutPanelOptions({
+    applicationName: 'MSP StageQ',
+    applicationVersion: app.getVersion(),
+    copyright: 'MasterSym Productions',
+    iconPath: path.join(__dirname, 'renderer', 'brand', 'icon-256.png'),
+  });
   buildMenu();
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
