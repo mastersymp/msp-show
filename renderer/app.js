@@ -1,6 +1,6 @@
 import {
   PROFILES, fixtureChannels, fixtureFootprint, timelineLook, fadeLook, targetFor, finalizeFrame,
-  patchConflicts, nextFreeAddress, formatTime, parseTime, uid, applyTarget,
+  patchConflicts, nextFreeAddress, formatTime, parseTime, uid, applyTarget, fixtureTypeName,
 } from './engine.js';
 import { AudioEngine } from './audio.js';
 import { Timeline, hexA, textOn, isLayer } from './timeline.js';
@@ -1226,7 +1226,7 @@ function applyColorToFixtures(sc, fxList, hex) {
     const chs = fixtureChannels(fx);
     sc.values = sc.values || {};
     const v = (sc.values[fx.id] = sc.values[fx.id] || {});
-    const set = (re, val) => { const i = chs.findIndex((c) => re.test(c)); if (i >= 0) v[i] = val; };
+    const set = (re, val) => chs.forEach((c, i) => { if (re.test(c)) v[i] = val; });
     const isWhite = rgb[0] === 255 && rgb[1] === 255 && rgb[2] === 255;
     const hasW = chs.some((c) => /^white$/i.test(c));
     if (isWhite && hasW) { set(/^red$/i, 0); set(/^green$/i, 0); set(/^blue$/i, 0); set(/^white$/i, 255); }
@@ -1240,8 +1240,8 @@ function setIntensity(sc, fxList, val) {
     const chs = fixtureChannels(fx);
     sc.values = sc.values || {};
     const v = (sc.values[fx.id] = sc.values[fx.id] || {});
-    const di = chs.findIndex((c) => /^(dimmer|intensity)$/i.test(c));
-    if (di >= 0) v[di] = val;
+    const hasDim = chs.some((c) => /^(dimmer|intensity)$/i.test(c));
+    if (hasDim) chs.forEach((c, i) => { if (/^(dimmer|intensity)$/i.test(c)) v[i] = val; });
     else chs.forEach((c, i) => { if (/^(red|green|blue|white|amber|uv)$/i.test(c)) v[i] = val; });
   }
 }
@@ -1426,11 +1426,25 @@ function renderPatch() {
     <h3>Add fixtures</h3>
     <div class="grid add-fx">
       <label>Name <input id="fx-name" value="Par" /></label>
-      <label>Type <select id="fx-profile">${Object.entries(PROFILES).map(([k, p]) => `<option value="${k}">${esc(p.name)}${k !== 'custom' ? ` (${p.channels.length}ch)` : ''}</option>`).join('')}</select></label>
-      <label id="fx-custom-wrap" style="display:none">Channels (comma separated) <input id="fx-custom" placeholder="Dimmer, Red, Green, Blue, Strobe" size="36" /></label>
+      <label>Type <select id="fx-profile">
+        <option value="library" ${patchUi.profile === 'library' ? 'selected' : ''}>From the fixture library (real models)…</option>
+        <optgroup label="Generic">${Object.entries(PROFILES).filter(([k]) => k !== 'library').map(([k, p]) => `<option value="${k}" ${patchUi.profile === k ? 'selected' : ''}>${esc(p.name)}${k !== 'custom' ? ` (${p.channels.length}ch)` : ''}</option>`).join('')}</optgroup>
+      </select></label>
+      <label id="fx-custom-wrap" style="display:${patchUi.profile === 'custom' ? '' : 'none'}">Channels (comma separated) <input id="fx-custom" placeholder="Dimmer, Red, Green, Blue, Strobe" size="36" /></label>
       <label>How many <input id="fx-count" type="number" min="1" max="64" value="4" class="num" /></label>
       <label>Start address <input id="fx-addr" type="number" min="1" max="512" value="${nextFreeAddress(S.show.fixtures, 4)}" class="num" /></label>
       <button id="fx-add" class="primary">Add</button>
+    </div>
+    <div id="lib-picker" class="${patchUi.profile === 'library' ? '' : 'hidden'}">
+      <div class="grid">
+        <label>Search <input id="lib-q" placeholder="e.g. Chauvet SlimPAR, ADJ Mega, Martin MAC" size="34" value="${esc(patchUi.q)}" /></label>
+        <label>Kind <select id="lib-cat"><option value="">Any</option>${['Color Changer', 'Moving Head', 'Dimmer', 'Strobe', 'Pixel Bar', 'Blinder', 'Effect', 'Scanner', 'Laser', 'Smoke', 'Hazer'].map((c) => `<option ${patchUi.cat === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+        <span class="muted small" id="lib-count"></span>
+      </div>
+      <div class="lib-row">
+        <select id="lib-results" size="9"></select>
+        <div id="lib-detail" class="muted small"></div>
+      </div>
     </div>
     ${conflicts.length ? `<div class="banner error">Address clash: ${conflicts.map(([a, b]) => `${esc(a)} / ${esc(b)}`).join(', ')}</div>` : ''}
     <h3>Patch (universe 1)</h3>
@@ -1439,7 +1453,7 @@ function renderPatch() {
       <tbody>
       ${S.show.fixtures.map((fx) => `<tr data-fx="${fx.id}">
         <td><input data-pf="name" value="${esc(fx.name)}" /></td>
-        <td>${esc(PROFILES[fx.profile]?.name || fx.profile)}</td>
+        <td>${esc(fixtureTypeName(fx))}</td>
         <td><input data-pf="address" type="number" min="1" max="512" value="${fx.address}" class="num" /></td>
         <td>${fx.address}–${fx.address + fixtureFootprint(fx) - 1}</td>
         <td class="muted">${fixtureChannels(fx).map(esc).join(', ')}</td>
@@ -1447,6 +1461,50 @@ function renderPatch() {
       </tr>`).join('') || '<tr><td colspan="6" class="muted">No fixtures patched</td></tr>'}
       </tbody>
     </table>`;
+  if (patchUi.profile === 'library') renderLibResults();
+}
+
+// ---------------------------------------------------------------- fixture library (Open Fixture Library data, bundled)
+
+const patchUi = { profile: 'library', q: '', cat: '', key: '', mode: 0 };
+let fixtureLib = null;
+async function loadFixtureLib() {
+  if (fixtureLib) return fixtureLib;
+  const mod = await import('./fixtures/library.json', { with: { type: 'json' } });
+  fixtureLib = mod.default.fixtures;
+  return fixtureLib;
+}
+
+async function renderLibResults() {
+  const sel = $('#lib-results'); if (!sel) return;
+  const lib = await loadFixtureLib();
+  const words = patchUi.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = lib.filter((f) => (!patchUi.cat || f.cat.includes(patchUi.cat))
+    && words.every((w) => `${f.m} ${f.n}`.toLowerCase().includes(w)));
+  $('#lib-count').textContent = `${hits.length} of ${lib.length} fixtures`;
+  sel.innerHTML = hits.slice(0, 300).map((f) => `<option value="${esc(f.k)}" ${f.k === patchUi.key ? 'selected' : ''}>${esc(f.m)} · ${esc(f.n)}</option>`).join('');
+  if (!hits.some((f) => f.k === patchUi.key)) { patchUi.key = hits[0] ? hits[0].k : ''; patchUi.mode = 0; if (sel.options[0]) sel.options[0].selected = true; }
+  renderLibDetail();
+}
+
+function renderLibDetail() {
+  const el = $('#lib-detail'); if (!el) return;
+  const f = fixtureLib && fixtureLib.find((x) => x.k === patchUi.key);
+  if (!f) { el.innerHTML = 'No match. Try fewer words, or use a Generic type.'; return; }
+  const m = f.modes[Math.min(patchUi.mode, f.modes.length - 1)];
+  el.innerHTML = `<b class="lib-name">${esc(f.m)} ${esc(f.n)}</b>
+    <label>Mode <select id="lib-mode">${f.modes.map((x, i) => `<option value="${i}" ${i === patchUi.mode ? 'selected' : ''}>${esc(x.n || x.s)} (${x.c.length}ch)</option>`).join('')}</select></label>
+    <ol class="lib-chs">${m.c.map((c) => `<li>${esc(c)}</li>`).join('')}</ol>
+    <span>Check the mode matches the one set on the fixture itself.</span>`;
+  if ($('#fx-name') && !$('#fx-name').dataset.touched) $('#fx-name').value = f.n.replace(/\s*\(.*\)$/, '');
+  if ($('#fx-addr') && !$('#fx-addr').dataset.touched) $('#fx-addr').value = nextFreeAddress(S.show.fixtures, m.c.length);
+}
+
+function selectedLibMode() {
+  const f = fixtureLib && fixtureLib.find((x) => x.k === patchUi.key);
+  if (!f) return null;
+  const m = f.modes[Math.min(patchUi.mode, f.modes.length - 1)];
+  return { f, m };
 }
 
 // ---------------------------------------------------------------- UI: settings
@@ -1555,6 +1613,7 @@ async function renderSettings() {
     ${sec('about', 'About', `
       <p><b>MSP StageQ</b> ${esc(window.msp.version || '')} by MasterSym Productions</p>
       <p class="muted small">Audio cue playback, DMX lighting synced to the playhead, and SMPTE LTC. <button class="link" id="open-help">Open the How to Use guide</button></p>
+      <p class="muted small">The fixture library comes from the Open Fixture Library, open-fixture-library.org (MIT licence).</p>
       <label><input type="checkbox" id="pref-checkUpdates" ${P.checkUpdates !== false ? 'checked' : ''}/> Tell me when a new version is available</label>
       <p><button id="check-updates">Check for updates now</button> <span id="update-msg" class="muted small"></span></p>`)}
     </div>
@@ -2206,10 +2265,20 @@ function wireEvents() {
 
   // patch
   const pp = $('#patch-panel');
+  pp.addEventListener('input', (e) => {
+    if (e.target.id === 'lib-q') { patchUi.q = e.target.value; clearTimeout(pp._qt); pp._qt = setTimeout(renderLibResults, 120); }
+  });
   pp.addEventListener('change', (e) => {
     const t = e.target;
+    if (t.id === 'lib-cat') { patchUi.cat = t.value; renderLibResults(); return; }
+    if (t.id === 'lib-results') { patchUi.key = t.value; patchUi.mode = 0; renderLibDetail(); return; }
+    if (t.id === 'lib-mode') { patchUi.mode = Number(t.value); renderLibDetail(); return; }
+    if (t.id === 'fx-name' || t.id === 'fx-addr') { t.dataset.touched = '1'; return; }
     if (t.id === 'fx-profile') {
+      patchUi.profile = t.value;
+      $('#lib-picker').classList.toggle('hidden', t.value !== 'library');
       $('#fx-custom-wrap').style.display = t.value === 'custom' ? '' : 'none';
+      if (t.value === 'library') { renderLibResults(); return; }
       const fp = t.value === 'custom' ? ($('#fx-custom').value.split(',').filter((s) => s.trim()).length || 1) : PROFILES[t.value].channels.length;
       $('#fx-addr').value = nextFreeAddress(S.show.fixtures, fp);
       $('#fx-name').value = { dimmer: 'Dimmer', mover: 'Mover', custom: 'Fixture' }[t.value] || 'Par';
@@ -2227,6 +2296,27 @@ function wireEvents() {
     const t = e.target;
     if (t.id === 'fx-add') {
       const profile = $('#fx-profile').value;
+      if (profile === 'library') {
+        const pick = selectedLibMode();
+        if (!pick) { toast('Pick a fixture from the list first', 'error'); return; }
+        const count = Math.max(1, Math.min(64, Number($('#fx-count').value) || 1));
+        let addr = Math.max(1, Number($('#fx-addr').value) || 1);
+        const prefix = $('#fx-name').value.trim() || pick.f.n;
+        mutate(() => {
+          const existing = S.show.fixtures.filter((f) => f.name.startsWith(prefix)).length;
+          for (let i = 0; i < count; i++) {
+            const fx = { id: uid('fx'), name: `${prefix} ${existing + i + 1}`, profile: 'library', universe: 1, address: addr, channels: [...pick.m.c],
+              model: { manufacturer: pick.f.m, name: pick.f.n, mode: pick.m.s || pick.m.n, key: pick.f.k } };
+            if (pick.m.d) fx.defaults = { ...pick.m.d };
+            S.show.fixtures.push(fx);
+            addr += pick.m.c.length;
+          }
+          defaultPlacementAppend();
+        }, { render: false });
+        renderPatch();
+        toast(`Added ${count} × ${pick.f.m} ${pick.f.n}`);
+        return;
+      }
       const custom = $('#fx-custom').value.split(',').map((s) => s.trim()).filter(Boolean);
       if (profile === 'custom' && !custom.length) { toast('List the channels, e.g. Dimmer, Red, Green, Blue', 'error'); return; }
       const count = Math.max(1, Math.min(64, Number($('#fx-count').value) || 1));
@@ -2235,7 +2325,7 @@ function wireEvents() {
       mutate(() => {
         const existing = S.show.fixtures.filter((f) => f.name.startsWith(prefix)).length;
         for (let i = 0; i < count; i++) {
-          const fx = { id: uid('fx'), name: `${prefix} ${existing + i + 1}`, profile, address: addr };
+          const fx = { id: uid('fx'), name: `${prefix} ${existing + i + 1}`, profile, universe: 1, address: addr };
           if (profile === 'custom') fx.channels = custom;
           S.show.fixtures.push(fx);
           addr += fixtureFootprint(fx);

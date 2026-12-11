@@ -11,13 +11,20 @@ export const PROFILES = {
   rgbwauv: { name: 'RGBWA+UV', channels: ['Red', 'Green', 'Blue', 'White', 'Amber', 'UV'] },
   mover: { name: 'Moving head (basic 8ch)', channels: ['Pan', 'Tilt', 'Dimmer', 'Red', 'Green', 'Blue', 'White', 'Strobe'] },
   custom: { name: 'Custom', channels: [] },
+  library: { name: 'Fixture library', channels: [] },
 };
+
+// Display name for a fixture's type.
+export function fixtureTypeName(fx) {
+  if (fx.profile === 'library' && fx.model) return `${fx.model.manufacturer} ${fx.model.name}${fx.model.mode ? ` (${fx.model.mode})` : ''}`;
+  return (PROFILES[fx.profile] || {}).name || fx.profile;
+}
 
 const INTENSITY = /^(dimmer|intensity|master)$/i;
 const COLOR = /^(red|green|blue|white|amber|uv|lime|cyan|warm ?white|cool ?white)$/i;
 
 export function fixtureChannels(fx) {
-  if (fx.profile === 'custom') return fx.channels && fx.channels.length ? fx.channels : ['Ch 1'];
+  if (fx.profile === 'custom' || fx.profile === 'library') return fx.channels && fx.channels.length ? fx.channels : ['Ch 1'];
   return (PROFILES[fx.profile] || PROFILES.dimmer).channels;
 }
 
@@ -98,6 +105,14 @@ export function timelineLook(base, events, t, scenesById, fixtures, cache) {
 export function finalizeFrame(look, fixtures, master, blackout) {
   const out = new Uint8Array(512);
   for (let i = 0; i < 512; i++) out[i] = Math.max(0, Math.min(255, Math.round(look[i])));
+  // Channels with a resting value (e.g. a shutter that's closed at 0) get it unless a look sets them.
+  for (const fx of fixtures) {
+    if (!fx.defaults) continue;
+    for (const [ci, v] of Object.entries(fx.defaults)) {
+      const a = fx.address - 1 + Number(ci);
+      if (a >= 0 && a < 512 && out[a] === 0) out[a] = v;
+    }
+  }
   if (blackout) {
     // Blackout zeroes intensity/colour channels only, so movers don't swing home.
     for (const fx of fixtures) for (const ci of masterChannels(fx)) {
