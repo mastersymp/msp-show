@@ -48,7 +48,9 @@ app.whenReady().then(async () => {
       const m = window.__msp, S = m.S;
       m.mutate(() => {
         S.show.fixtures.push({ id: 'fx1', name: 'Par 1', profile: 'drgb', address: 1 });
-        S.show.scenes.push({ id: 'red', name: 'Red', color: '#ff0000', values: { fx1: { 0: 255, 1: 255, 2: 0, 3: 0 } } });
+        S.show.fixtures.push({ id: 'fx2', name: 'Bar 1', profile: 'rgbw', address: 10 });
+        S.show.fixtures.push({ id: 'fx3', name: 'Mover 1', profile: 'mover', address: 20 });
+        S.show.scenes.push({ id: 'red', name: 'Red', color: '#ff0000', values: { fx1: { 0: 255, 1: 255, 2: 0, 3: 0 }, fx2: { 0: 255, 3: 80 }, fx3: { 0: 60, 2: 255, 3: 255, 4: 40 } } });
         S.show.scenes.push({ id: 'blue', name: 'Blue', color: '#0000ff', values: { fx1: { 0: 255, 1: 0, 3: 255 } } });
         S.show.settings.output = { type: 'artnet', host: '127.0.0.1', universe: 0 };
         S.show.settings.audio.ltcCh = 2;
@@ -72,6 +74,10 @@ app.whenReady().then(async () => {
     await sleep(1500); // ~3.3s -> mid fade to blue
     check('mid crossfade at ~3.3s', last && last[1] > 0 && last[1] < 255 && last[3] > 0 && last[3] < 255, last && `[${last[0]},${last[1]},${last[3]}]`);
     await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/playing.png', img.toPNG()));
+    await js(`document.querySelector('#tabs button[data-tab="stage"]').click()`);
+    await sleep(250);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/stage-live.png', img.toPNG()));
+    await js(`document.querySelector('#tabs button[data-tab="show"]').click()`);
     // Seek back to 2.0 -> red again
     await js(`(() => { const m = window.__msp; const r = m.S.runs.get(m.S.show.cues[0].id); m.audio.seek(r, 2.0); })()`);
     await sleep(300);
@@ -83,7 +89,7 @@ app.whenReady().then(async () => {
     check('cue ends by itself', running === 0, `runs=${running}`);
     check('art-net packets flowing', packets > 100, `packets=${packets}`);
     // Tabs render without errors
-    for (const tab of ['scenes', 'patch', 'settings', 'show']) {
+    for (const tab of ['scenes', 'stage', 'patch', 'settings', 'show']) {
       await js(`document.querySelector('#tabs button[data-tab="${tab}"]').click()`);
       await sleep(400);
       await win.webContents.capturePage().then((img) => fs.writeFileSync(`/tmp/msp-e2e/tab-${tab}.png`, img.toPNG()));

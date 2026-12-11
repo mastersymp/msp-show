@@ -5,6 +5,7 @@ import {
 import { AudioEngine } from './audio.js';
 import { Timeline, hexA, textOn } from './timeline.js';
 import { LTC_RATES, parseTimecode, tcAtPosition, formatTc } from './ltc.js';
+import { StageView, SHAPES, DEFAULT_STAGE, defaultPlacement } from './stage.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -27,6 +28,7 @@ function newShow() {
       defaultFade: 1,
       stopFade: 2,
     },
+    stage: { ...DEFAULT_STAGE },
   };
 }
 
@@ -59,6 +61,9 @@ const S = {
 
 let audio;
 let timeline;
+let stageView;
+let miniStage;
+let stageSelected = null;
 
 // ---------------------------------------------------------------- helpers
 
@@ -525,7 +530,7 @@ function renderTimelinePanel() {
   const panel = $('#timeline-panel');
   const isAudio = c && c.type === 'audio';
   panel.classList.toggle('disabled', !isAudio);
-  if (!S.tlScene || (S.tlScene !== '__blackout' && !S.show.scenes.some((s) => s.id === S.tlScene))) {
+  if (!S.tlScene || (!S.tlSceneUser && S.tlScene === '__blackout' && S.show.scenes.length) || (S.tlScene !== '__blackout' && !S.show.scenes.some((s) => s.id === S.tlScene))) {
     S.tlScene = S.show.scenes[0] ? S.show.scenes[0].id : '__blackout';
   }
   $('#tl-scene').innerHTML = sceneOptions(S.tlScene);
@@ -900,6 +905,10 @@ function uiLoop() {
   $('#tl-record').classList.toggle('armed', S.record);
   renderCueListStatus();
   updateMonitor();
+  const stg = S.show.stage || DEFAULT_STAGE;
+  if (S.show.fixtures.some((f) => !f.stage)) { if (S.show.fixtures.some((f) => f.stage)) defaultPlacementAppend(); else defaultPlacement(S.show.fixtures); }
+  if ($('#tab-stage').classList.contains('active')) stageView.draw(S.show.fixtures, S.lastFrame, stg);
+  else if ($('#tab-show').classList.contains('active')) miniStage.draw(S.show.fixtures, S.lastFrame, stg);
   requestAnimationFrame(uiLoop);
 }
 
@@ -909,7 +918,7 @@ function loadShowData(data, filePath) {
   if (!data || data.format !== 'msp-show') { toast('Not an MSP Show file', 'error'); return; }
   stopAll(0);
   const base = newShow();
-  S.show = { ...base, ...data, settings: { ...base.settings, ...data.settings, output: { ...base.settings.output, ...(data.settings?.output || {}) }, audio: { ...base.settings.audio, ...(data.settings?.audio || {}) } } };
+  S.show = { ...base, ...data, stage: { ...DEFAULT_STAGE, ...(data.stage || {}) }, settings: { ...base.settings, ...data.settings, output: { ...base.settings.output, ...(data.settings?.output || {}) }, audio: { ...base.settings.audio, ...(data.settings?.audio || {}) } } };
   S.filePath = filePath || null;
   S.dirty = false;
   S.undo = []; S.redo = [];
@@ -1026,6 +1035,7 @@ function wireEvents() {
     $$('.tab').forEach((t) => t.classList.toggle('active', t.id === `tab-${b.dataset.tab}`));
     if (b.dataset.tab === 'scenes') { if (!S.selectedSceneId && S.show.scenes[0]) S.selectedSceneId = S.show.scenes[0].id; renderScenes(); }
     if (b.dataset.tab === 'patch') renderPatch();
+    if (b.dataset.tab === 'stage') renderStage();
     if (b.dataset.tab === 'settings') renderSettings();
     if (b.dataset.tab === 'show') renderAll();
   }));
@@ -1129,7 +1139,7 @@ function wireEvents() {
     origUp(e);
   };
 
-  $('#tl-scene').addEventListener('change', (e) => { S.tlScene = e.target.value; });
+  $('#tl-scene').addEventListener('change', (e) => { S.tlScene = e.target.value; S.tlSceneUser = true; });
   $('#tl-add').addEventListener('click', () => { const c = selectedCue(); if (c) addEventAt(currentTimeForCue(c)); });
   $('#tl-record').addEventListener('click', () => { S.record = !S.record; toast(S.record ? 'Record armed: press 1-9 to drop looks at the playhead' : 'Record off'); });
   $('#tl-preview').addEventListener('change', (e) => setPreview(e.target.checked));
@@ -1294,6 +1304,7 @@ function wireEvents() {
           S.show.fixtures.push(fx);
           addr += fixtureFootprint(fx);
         }
+        defaultPlacementAppend();
       }, { render: false });
       renderPatch();
       toast(`Added ${count} fixture${count > 1 ? 's' : ''}`);
@@ -1333,6 +1344,16 @@ function wireEvents() {
   });
 }
 
+// Place newly patched fixtures on the truss next to the ones already there.
+function defaultPlacementAppend() {
+  const placed = S.show.fixtures.filter((f) => f.stage);
+  if (!placed.length) { defaultPlacement(S.show.fixtures); return; }
+  const fresh = S.show.fixtures.filter((f) => !f.stage);
+  fresh.forEach((f, i) => {
+    f.stage = { x: Math.min(0.97, 0.06 + ((i + 1) / (fresh.length + 1)) * 0.88), y: 0.3, shape: f.profile === 'mover' ? 'mover' : f.profile === 'dimmer' ? 'blinder' : 'par', angle: 0, beam: 1 };
+  });
+}
+
 function refreshFaderLabels(sc) {
   for (const card of $$('#fixture-cards .fx-card')) {
     const vals = (sc.values && sc.values[card.dataset.fx]) || {};
@@ -1347,11 +1368,77 @@ function refreshFaderLabels(sc) {
   }
 }
 
+// ---------------------------------------------------------------- UI: stage
+
+function renderStage() {
+  if (S.show.fixtures.some((f) => !f.stage)) { defaultPlacement(S.show.fixtures); markDirty(); }
+  const st = S.show.stage;
+  $('#stage-bg').value = st.background;
+  $('#stage-floor').value = Math.round(st.floor * 100);
+  $('#stage-haze').value = Math.round(st.haze * 100);
+  $('#stage-labels').checked = st.showLabels !== false;
+  renderStageProps();
+}
+
+function renderStageProps() {
+  const el = $('#stage-props');
+  const fx = S.show.fixtures.find((f) => f.id === stageSelected);
+  if (!fx) { el.innerHTML = '<div class="muted">Click a fixture to set its type, aim and beam width.</div>'; return; }
+  const s = fx.stage;
+  el.innerHTML = `
+    <h3 style="margin-top:0">${esc(fx.name)}</h3>
+    <div class="muted small">DMX ${fx.address}, ${esc(PROFILES[fx.profile]?.name || fx.profile)}</div>
+    <div class="grid col">
+      <label>Drawn as <select data-sp="shape">${Object.entries(SHAPES).map(([k, n]) => `<option value="${k}" ${s.shape === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label>Aim <input data-sp="angle" type="range" min="-70" max="70" value="${s.angle || 0}" /> <span>${s.angle || 0}°</span></label>
+      <label>Beam width <input data-sp="beam" type="range" min="20" max="250" value="${Math.round((s.beam || 1) * 100)}" /></label>
+    </div>
+    <p class="muted small">Movers aim with their Pan and Tilt channels on top of this.</p>`;
+}
+
+function wireStage() {
+  stageView = new StageView($('#stage-canvas'), {
+    editable: true,
+    onSelect: (id) => { stageSelected = id; renderStageProps(); },
+    onMove: (fx, start) => {
+      const end = { ...fx.stage };
+      fx.stage = start;
+      mutate(() => { fx.stage = end; }, { render: false });
+    },
+  });
+  miniStage = new StageView($('#mini-stage'));
+  $('#mini-stage').addEventListener('dblclick', () => $('#tabs button[data-tab="stage"]').click());
+  const tb = $('#stage-panel .toolbar');
+  tb.addEventListener('input', (e) => {
+    const st = S.show.stage;
+    if (e.target.id === 'stage-bg') st.background = e.target.value;
+    if (e.target.id === 'stage-floor') st.floor = e.target.value / 100;
+    if (e.target.id === 'stage-haze') st.haze = e.target.value / 100;
+    markDirty();
+  });
+  tb.addEventListener('change', (e) => {
+    if (e.target.id === 'stage-labels') { S.show.stage.showLabels = e.target.checked; markDirty(); }
+  });
+  $('#stage-arrange').addEventListener('click', () => {
+    mutate(() => { for (const f of S.show.fixtures) delete f.stage; defaultPlacement(S.show.fixtures); }, { render: false });
+  });
+  $('#stage-props').addEventListener('input', (e) => {
+    const fx = S.show.fixtures.find((f) => f.id === stageSelected);
+    const k = e.target.dataset.sp;
+    if (!fx || !k) return;
+    if (k === 'angle') { fx.stage.angle = Number(e.target.value); e.target.nextElementSibling.textContent = `${e.target.value}°`; }
+    if (k === 'beam') fx.stage.beam = Number(e.target.value) / 100;
+    if (k === 'shape') fx.stage.shape = e.target.value;
+    markDirty();
+  });
+}
+
 // ---------------------------------------------------------------- boot
 
 async function boot() {
   audio = new AudioEngine();
   wireEvents();
+  wireStage();
   let restored = false;
   try {
     const saved = JSON.parse(localStorage.getItem('msp-autosave') || 'null');
