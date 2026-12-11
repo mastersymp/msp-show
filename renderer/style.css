@@ -314,3 +314,8 @@ body.no-stage:not(.insp-side) #right-col { display: none; }
 #ctxmenu button.danger { color: var(--danger); }
 #ctxmenu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
 #ctxmenu .hd { padding: 4px 10px 2px; color: var(--muted); font: 600 10px Figtree; letter-spacing: 1.5px; text-transform: uppercase; }
+
+#house-btn.active { background: #f4e3b5; color: #151510; border-color: #f4e3b5; box-shadow: 0 0 12px #f4e3b588; }
+#notice-bar { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: color-mix(in srgb, var(--acc) 22%, var(--bg)); border-bottom: 2px solid var(--acc); font-size: 13px; }
+#notice-bar.hidden { display: none; }
+#notice-bar > b { letter-spacing: 2px; text-transform: uppercase; color: var(--ch); }

@@ -14,7 +14,7 @@ const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
 
 // ---------------------------------------------------------------- per-computer preferences
 
-const DEFAULT_PREFS = { goGuardMs: 400, confirmQuit: true, followPlayhead: true, splash: true, dmxRate: 40, autoConnect: true, seenHelp: false, inspectorPos: 'under', showStage: true };
+const DEFAULT_PREFS = { goGuardMs: 400, confirmQuit: true, followPlayhead: true, splash: true, dmxRate: 40, autoConnect: true, seenHelp: false, inspectorPos: 'under', showStage: true, panicLights: true, checkUpdates: true, backupMinutes: 3 };
 let prefs = { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem('msp-prefs') || '{}') };
 function savePrefs() { localStorage.setItem('msp-prefs', JSON.stringify(prefs)); }
 let keymap = mergeKeymap(JSON.parse(localStorage.getItem('msp-keymap') || 'null'));
@@ -43,6 +43,7 @@ function newShow() {
       audio: { deviceId: '', musicCh: 1, ltcCh: 0, ltcLevelDb: -10, ltcRate: '30' },
       defaultFade: 1,
       stopFade: 2,
+      house: { mode: 'white', sceneId: '', level: 70, fade: 1 },
     },
     stage: { ...DEFAULT_STAGE },
   };
@@ -173,13 +174,33 @@ function mutate(fn, opts = {}) {
   if (opts.render !== false) renderAll();
 }
 
+// Autosave: a crash-recovery copy in local storage, written a moment after every change.
+function writeAutosave() {
+  try { localStorage.setItem('msp-autosave', JSON.stringify({ show: S.show, filePath: S.filePath, dirty: S.dirty, time: Date.now() })); } catch { /* */ }
+}
+
+// Rolling backups to disk (Settings → Autosave & backups).
+let lastBackupJson = '';
+let lastBackupAt = Date.now();
+async function backupNow(reason) {
+  if (S.sandbox) return;
+  if (reason === 'timer' && Date.now() - lastBackupAt < (Number(prefs.backupMinutes) || 3) * 60000) return;
+  lastBackupAt = Date.now();
+  const json = JSON.stringify(S.show);
+  if (json === lastBackupJson) return;
+  try {
+    await window.msp.writeBackup(S.filePath ? stripExt(basename(S.filePath)) : 'Untitled show', S.show);
+    lastBackupJson = json;
+  } catch (e) { console.warn('backup failed', reason, e); }
+}
+
 function markDirty() {
   S.dirty = true;
   updateTitle();
   clearTimeout(markDirty._t);
   markDirty._t = setTimeout(() => {
     if (S.sandbox) return; // trial changes aren't autosaved
-    try { localStorage.setItem('msp-autosave', JSON.stringify({ show: S.show, filePath: S.filePath })); } catch { /* */ }
+    writeAutosave();
   }, 500);
 }
 
@@ -407,9 +428,51 @@ function stopAll(fade) {
 }
 
 function panic() {
-  stopAll(0.3);
-  if (S.lightSource.type === 'fade') S.lightSource = { type: 'static' };
-  toast('Panic: all audio stopped');
+  stopAll(0.05);
+  if (S.lightSource.type === 'fade' || S.lightSource.type === 'timeline') S.lightSource = { type: 'static' };
+  if (prefs.panicLights !== false) {
+    releaseAllLive(); S.layers.clear();
+    setBlackout(true);
+    toast(S.house ? 'Panic: audio stopped, lights blacked out (House lights still on)' : 'Panic: audio stopped and lights blacked out. Press B (Blackout) to bring them back.');
+  } else toast('Panic: all audio stopped');
+}
+
+// ---------------------------------------------------------------- house lights
+// One press: a safe working light on every fixture that overrides everything,
+// including blackout and the grand master. Fades in and out.
+
+function setHouse(on) {
+  S.house = on;
+  S.houseFrom = { t: performance.now() / 1000, amt: houseAmount() };
+  $('#house-btn').classList.toggle('active', on);
+  toast(on ? 'House lights on' : 'House lights off');
+}
+function houseAmount() {
+  if (!S.houseFrom) return S.house ? 1 : 0;
+  const fade = Math.max(0, Number(S.show.settings.house?.fade) || 0);
+  const k = fade > 0 ? Math.min(1, (performance.now() / 1000 - S.houseFrom.t) / fade) : 1;
+  return S.houseFrom.amt + ((S.house ? 1 : 0) - S.houseFrom.amt) * k;
+}
+function houseFrame(base) {
+  const h = S.show.settings.house || {};
+  const out = Float32Array.from(base);
+  if (h.mode === 'scene' && h.sceneId && S.show.scenes.some((x) => x.id === h.sceneId)) {
+    applyTarget(out, targetFor(h.sceneId, scenesById(), S.show.fixtures), 1);
+    return finalizeFrame(out, S.show.fixtures, 1, false);
+  }
+  const lv = Math.round((Math.max(0, Math.min(100, Number(h.level) || 0)) / 100) * 255);
+  for (const fx of S.show.fixtures) {
+    const chs = fixtureChannels(fx);
+    const set = (re, v) => chs.forEach((n, i) => { if (re.test(n)) { const a = fx.address - 1 + i; if (a >= 0 && a < 512) out[a] = v; } });
+    const hasW = chs.some((n) => /^(white|warm ?white|cool ?white)$/i.test(n));
+    const hasDim = chs.some((n) => /^(dimmer|intensity|master)$/i.test(n));
+    set(/^(dimmer|intensity|master)$/i, hasDim ? lv : 255);
+    if (hasW) { set(/^(white|warm ?white|cool ?white)$/i, hasDim ? 255 : lv); set(/^(red|green|blue)$/i, 0); }
+    else { set(/^red$/i, hasDim ? 255 : lv); set(/^green$/i, hasDim ? 230 : Math.round(lv * 0.9)); set(/^blue$/i, hasDim ? 200 : Math.round(lv * 0.78)); }
+    set(/^(amber|uv)$/i, 0);
+    set(/^strobe$/i, 0);
+  }
+  return finalizeFrame(out, S.show.fixtures, 1, false);
 }
 
 function togglePauseAll() {
@@ -427,7 +490,7 @@ function setBlackout(on) {
 
 // ---------------------------------------------------------------- lighting tick (runs even when hidden)
 
-function computeLook() {
+function computeShowLook() {
   const src = S.lightSource;
   if (src.type === 'fade') {
     const el = performance.now() / 1000 - src.start;
@@ -465,6 +528,18 @@ function computeLook() {
     if (S.sceneLive) return S.previewFrame;
   }
   return finalizeFrame(out, S.show.fixtures, S.master, S.blackout);
+}
+
+function computeLook() {
+  const frame = computeShowLook();
+  const amt = houseAmount();
+  if (amt <= 0.001) return frame;
+  const hf = houseFrame(S.look);
+  if (amt >= 0.999) return hf;
+  const out = new Uint8Array(512);
+  for (let i = 0; i < 512; i++) out[i] = Math.round(frame[i] + (hf[i] - frame[i]) * amt);
+  if (S.previewFrame) S.previewFrame = out;
+  return out;
 }
 
 function fxContext() {
@@ -593,7 +668,7 @@ function leaveSandbox(keep) {
     S.sceneCache.clear();
     S.sceneLive = false;
     S.dirty = sb.dirty; updateTitle();
-    try { localStorage.setItem('msp-autosave', JSON.stringify({ show: S.show, filePath: S.filePath })); } catch { /* */ }
+    writeAutosave();
     renderAll();
     if ($('#tab-scenes').classList.contains('active')) renderScenes();
     if ($('#tab-stage').classList.contains('active')) renderStage();
@@ -1389,7 +1464,7 @@ async function renderSettings() {
   el.innerHTML = `
     <div class="settings-layout">
     <nav class="set-nav">
-      ${[['dmx', 'DMX output'], ['audio', 'Audio & timecode'], ['show', 'Show defaults'], ['live', 'Live show'], ['appearance', 'Appearance'], ['keys', 'Keyboard shortcuts'], ['about', 'About']]
+      ${[['dmx', 'DMX output'], ['audio', 'Audio & timecode'], ['show', 'Show defaults'], ['backups', 'Autosave & backups'], ['live', 'Live show'], ['appearance', 'Appearance'], ['keys', 'Keyboard shortcuts'], ['about', 'About']]
         .map(([id, n]) => `<button data-sec="${id}">${n}</button>`).join('')}
     </nav>
     <div class="set-body">
@@ -1439,11 +1514,29 @@ async function renderSettings() {
       <div class="grid col">
         <label>New look fade <input id="def-fade" type="number" min="0" step="0.1" value="${S.show.settings.defaultFade}" class="num" /> s</label>
         <label>Stop cue / Stop all fade <input id="def-stop" type="number" min="0" step="0.1" value="${S.show.settings.stopFade}" class="num" /> s</label>
+      </div>
+      <h3>House lights</h3>
+      <div class="grid col">
+        <label>House lights are <select id="house-mode">
+          <option value="white" ${(S.show.settings.house?.mode || 'white') === 'white' ? 'selected' : ''}>Every fixture warm white</option>
+          <option value="scene" ${S.show.settings.house?.mode === 'scene' ? 'selected' : ''}>A scene</option>
+        </select></label>
+        ${S.show.settings.house?.mode === 'scene' ? `<label>Scene <select id="house-scene">${sceneOptions(S.show.settings.house?.sceneId || '', false)}</select></label>`
+          : `<label>Level <input id="house-level" type="range" min="5" max="100" value="${S.show.settings.house?.level ?? 70}" /> <span>${S.show.settings.house?.level ?? 70}%</span></label>`}
+        <label>Fade <input id="house-fade" type="number" min="0" step="0.1" value="${S.show.settings.house?.fade ?? 1}" class="num" /> s</label>
+        <p class="muted small">House lights (H, or the House button at the top) override everything, including Blackout and the GM, so you always have light to work by.</p>
       </div>`, 'Saved with the show.')}
+    ${sec('backups', 'Autosave & backups', `
+      <div class="grid col">
+        <label>Back up the show every <select id="pref-backupMinutes">${[1, 3, 5, 10].map((m) => `<option value="${m}" ${Number(P.backupMinutes) === m ? 'selected' : ''}>${m} min</option>`).join('')}</select> while it has changes</label>
+        <p class="muted small">Your work is also autosaved every few seconds. If the app or computer crashes, MSP StageQ offers to recover your unsaved changes next time it opens. Backups are kept for every save and every few minutes (the newest 30 per show).</p>
+        <p><button id="bk-restore">Restore from backup…</button> <button id="bk-reveal">Show backups folder</button></p>
+      </div>`, 'Saved on this computer.')}
     ${sec('live', 'Live show', `
       <div class="grid col">
         <label><input type="checkbox" id="pref-goGuard" ${P.goGuardMs > 0 ? 'checked' : ''}/> GO protection: ignore a second GO within
           <input id="pref-goGuardMs" type="number" min="100" max="2000" step="50" value="${P.goGuardMs || 400}" class="num" /> ms</label>
+        <label><input type="checkbox" id="pref-panicLights" ${P.panicLights !== false ? 'checked' : ''}/> Panic (Esc) also blacks out the lights</label>
         <label><input type="checkbox" id="pref-confirmQuit" ${P.confirmQuit ? 'checked' : ''}/> Ask before quitting while audio is playing</label>
         <label><input type="checkbox" id="pref-followPlayhead" ${P.followPlayhead ? 'checked' : ''}/> Timeline follows the playhead</label>
         <label><input type="checkbox" id="pref-splash" ${P.splash ? 'checked' : ''}/> Show the splash screen at launch</label>
@@ -1461,7 +1554,9 @@ async function renderSettings() {
     ${sec('keys', 'Keyboard shortcuts', renderKeymapTable(), 'Click a shortcut to remove it, or <b>+</b> to add a new key. Saved on this computer. While ● Rec is armed, keys 1-9 always drop scenes 1-9.')}
     ${sec('about', 'About', `
       <p><b>MSP StageQ</b> ${esc(window.msp.version || '')} by MasterSym Productions</p>
-      <p class="muted small">Audio cue playback, DMX lighting synced to the playhead, and SMPTE LTC. <button class="link" id="open-help">Open the How to Use guide</button></p>`)}
+      <p class="muted small">Audio cue playback, DMX lighting synced to the playhead, and SMPTE LTC. <button class="link" id="open-help">Open the How to Use guide</button></p>
+      <label><input type="checkbox" id="pref-checkUpdates" ${P.checkUpdates !== false ? 'checked' : ''}/> Tell me when a new version is available</label>
+      <p><button id="check-updates">Check for updates now</button> <span id="update-msg" class="muted small"></span></p>`)}
     </div>
     </div>`;
   updateOutStatus();
@@ -1601,7 +1696,8 @@ async function saveShow(saveAs) {
   if (!p) return false;
   S.filePath = p; S.dirty = false;
   updateTitle();
-  try { localStorage.setItem('msp-autosave', JSON.stringify({ show: S.show, filePath: S.filePath })); } catch { /* */ }
+  writeAutosave();
+  backupNow('save');
   toast(`Saved ${basename(p)}`);
   return true;
 }
@@ -1624,9 +1720,20 @@ async function onMenu(cmd) {
   else if (cmd === 'add-audio') addAudioFiles(await window.msp.openAudioDialog());
   else if (cmd === 'panic') panic();
   else if (cmd === 'blackout') setBlackout(!S.blackout);
+  else if (cmd === 'house') setHouse(!S.house);
+  else if (cmd === 'restore-backup') {
+    if (!(await confirmDiscard())) return;
+    const r = await window.msp.openBackup();
+    if (r) { loadShowData(r.data, null); S.dirty = true; updateTitle(); toast('Backup opened as an untitled show. Use Save As to keep it.'); }
+  }
+  else if (cmd === 'check-updates') checkForUpdates(true);
   else if (cmd === 'request-close') {
     if (S.runs.size && prefs.confirmQuit && !confirm('Audio is still playing. Quit MSP StageQ anyway?')) return;
-    if (await confirmDiscard()) window.msp.forceClose();
+    if (await confirmDiscard()) {
+      // Closing without saving: don't offer those changes back as a "recovery" next time.
+      if (S.dirty) { try { localStorage.setItem('msp-autosave', JSON.stringify({ show: null, filePath: S.filePath, dirty: false, time: Date.now() })); } catch { /* */ } }
+      window.msp.forceClose();
+    }
   }
   else if (cmd === 'settings') showTab('settings');
   else if (cmd === 'help') openHelp();
@@ -1656,6 +1763,7 @@ function runAction(id, e) {
     case 'tabShow': showTab('show'); return true;
     case 'tabLive': showTab('live'); return true;
     case 'tapTempo': tap(); return true;
+    case 'house': setHouse(!S.house); return true;
     case 'toggleInfo':
       if (prefs.inspectorPos !== 'swap') return false;
       setTlView(tlView === 'info' ? 'wave' : 'info'); return true;
@@ -1731,7 +1839,7 @@ function onKey(e) {
     return;
   }
   if (action) {
-    if (e.repeat && ['go', 'record', 'blackout', 'pause', 'tapTempo'].includes(action)) { e.preventDefault(); return; }
+    if (e.repeat && ['go', 'record', 'blackout', 'house', 'pause', 'tapTempo'].includes(action)) { e.preventDefault(); return; }
     if (runAction(action, e)) { e.preventDefault(); return; }
   }
   if (S.record && /^Digit[1-9]$/.test(e.code) && !e.metaKey && !e.ctrlKey) {
@@ -1851,6 +1959,7 @@ function wireEvents() {
   $('#panic-btn').addEventListener('click', panic);
   $('#gm').addEventListener('input', (e) => { S.master = e.target.value / 100; $('#gm-val').textContent = `${e.target.value}%`; });
   $('#blackout-btn').addEventListener('click', () => setBlackout(!S.blackout));
+  $('#house-btn').addEventListener('click', () => setHouse(!S.house));
 
   // cue list
   $('#add-audio').addEventListener('click', async () => addAudioFiles(await window.msp.openAudioDialog()));
@@ -2165,6 +2274,11 @@ function wireEvents() {
     else if (t.id === 'def-fade') { mutate(() => { S.show.settings.defaultFade = Math.max(0, Number(t.value) || 0); }, { render: false }); $('#tl-fade').value = S.show.settings.defaultFade; }
     else if (t.id === 'ui-theme') setUiTheme(t.value);
     else if (t.id === 'pref-inspectorPos') setInspectorPos(t.value);
+    else if (t.id === 'pref-backupMinutes') { prefs.backupMinutes = Number(t.value); savePrefs(); }
+    else if (t.id === 'house-mode') { mutate(() => { S.show.settings.house = { ...(S.show.settings.house || {}), mode: t.value, sceneId: S.show.settings.house?.sceneId || S.show.scenes[0]?.id || '' }; }, { render: false }); renderSettings(); }
+    else if (t.id === 'house-scene') mutate(() => { S.show.settings.house.sceneId = t.value; }, { render: false });
+    else if (t.id === 'house-level') mutate(() => { S.show.settings.house.level = Number(t.value); }, { render: false });
+    else if (t.id === 'house-fade') mutate(() => { S.show.settings.house.fade = Math.max(0, Number(t.value) || 0); }, { render: false });
     else if (t.id && t.id.startsWith('pref-')) {
       const k = t.id.slice(5);
       if (k === 'goGuard') prefs.goGuardMs = t.checked ? Math.max(100, Number($('#pref-goGuardMs').value) || 400) : 0;
@@ -2177,9 +2291,13 @@ function wireEvents() {
     }
     else if (t.id === 'def-stop') mutate(() => { S.show.settings.stopFade = Math.max(0, Number(t.value) || 0); }, { render: false });
   });
+  sp.addEventListener('input', (e) => { if (e.target.id === 'house-level') e.target.nextElementSibling.textContent = `${e.target.value}%`; });
   sp.addEventListener('click', async (e) => {
     const t = e.target;
     if (t.id === 'out-connect') connectOutput();
+    if (t.id === 'bk-restore') onMenu('restore-backup');
+    if (t.id === 'bk-reveal') window.msp.revealBackups();
+    if (t.id === 'check-updates') checkForUpdates(true);
     if (t.id === 'out-rescan') renderSettings();
     if (t.id === 'open-help') openHelp();
     if (t.dataset.sec) $(`#set-${t.dataset.sec}`)?.scrollIntoView({ behavior: 'smooth' });
@@ -2315,6 +2433,61 @@ function wireStage() {
   });
 }
 
+// ---------------------------------------------------------------- crash recovery + update alerts
+
+function showBanner(id, html, actions) {
+  const bar = $('#notice-bar');
+  bar.dataset.id = id;
+  bar.innerHTML = `${html}<div class="spacer"></div>${actions.map((a, i) => `<button data-i="${i}" class="${a.primary ? 'primary' : ''}">${esc(a.label)}</button>`).join('')}`;
+  bar.classList.remove('hidden');
+  bar.onclick = (e) => { const b = e.target.closest('button[data-i]'); if (!b) return; const a = actions[Number(b.dataset.i)]; bar.classList.add('hidden'); a.run && a.run(); };
+}
+
+function showRecovery(saved) {
+  const when = new Date(saved.time || Date.now()).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  const name = saved.filePath ? basename(saved.filePath) : 'Untitled show';
+  showBanner('recovery', `<b>Recovered</b> <span>unsaved changes to <b>${esc(name)}</b> from ${esc(when)}. They aren't saved to the file yet.</span>`, [
+    { label: 'Keep and save', primary: true, run: () => saveShow(false) },
+    { label: 'Keep for now', run: () => {} },
+    ...(saved.filePath ? [{ label: 'Open the last saved version', run: async () => {
+      const data = await window.msp.readShow(saved.filePath);
+      if (data) { backupNow('recovered'); loadShowData(data, saved.filePath); toast('Opened the last saved version. The recovered changes are in your backups.'); }
+    } }] : []),
+  ]);
+}
+
+const verParts = (v) => String(v || '').replace(/^v/, '').split(/[.-]/).slice(0, 3).map((n) => parseInt(n, 10) || 0);
+function isNewer(a, b) { const x = verParts(a), y = verParts(b); for (let i = 0; i < 3; i++) { if (x[i] !== y[i]) return x[i] > y[i]; } return false; }
+const DOWNLOAD_PAGE = 'https://mastersymp.github.io/msp-stage-q/';
+
+async function checkForUpdates(manual) {
+  const msg = (t) => { if ($('#update-msg')) $('#update-msg').textContent = t; };
+  msg('Checking…');
+  try {
+    const rel = await window.msp.latestRelease();
+    if (!rel || rel.error) throw new Error(rel ? rel.error : 'no answer');
+    const cur = window.msp.version || '0.0.0';
+    if (isNewer(rel.tag_name, cur)) {
+      msg(`${rel.tag_name} is available.`);
+      if (!manual && localStorage.getItem('msp-update-skip') === rel.tag_name) return rel;
+      showBanner('update', `<b>Update</b> <span>MSP StageQ ${esc(rel.tag_name)} is available (you have v${esc(cur)}).</span>`, [
+        { label: 'Download', primary: true, run: () => window.msp.openExternal(DOWNLOAD_PAGE) },
+        { label: "What's new", run: () => window.msp.openExternal(rel.html_url) },
+        { label: 'Not now', run: () => {} },
+        { label: 'Skip this version', run: () => localStorage.setItem('msp-update-skip', rel.tag_name) },
+      ]);
+    } else {
+      msg(`You're up to date (v${cur}).`);
+      if (manual) toast(`You're up to date (v${cur})`);
+    }
+    return rel;
+  } catch (e) {
+    msg("Couldn't check (no internet?).");
+    if (manual) toast("Couldn't check for updates. Are you online?", 'error');
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------- right-click menu
 
 function openMenu(x, y, items) {
@@ -2437,12 +2610,23 @@ async function boot() {
   let restored = false;
   try {
     const saved = JSON.parse(localStorage.getItem('msp-autosave') || 'null');
-    if (saved && saved.show && saved.show.format === 'msp-show') {
+    const usable = saved && saved.show && saved.show.format === 'msp-show';
+    if (usable && saved.dirty) {
+      // Unsaved changes from last time (crash, power cut, force quit): recover them.
       loadShowData(saved.show, saved.filePath);
+      S.dirty = true; updateTitle();
+      showRecovery(saved);
       restored = true;
+    } else if (saved && saved.filePath && (await window.msp.fileExists(saved.filePath))) {
+      const data = await window.msp.readShow(saved.filePath);
+      if (data && data.format === 'msp-show') { loadShowData(data, saved.filePath); restored = true; }
     }
-  } catch { /* */ }
+    if (!restored && usable) { loadShowData(saved.show, saved.filePath); restored = true; }
+  } catch (e) { console.warn(e); }
   if (!restored) loadShowData(newShow(), null);
+  lastBackupJson = JSON.stringify(S.show);
+  setInterval(() => { if (S.dirty) backupNow('timer'); }, 60 * 1000 * 0.25); // checks often, writes per the chosen interval
+  if (prefs.checkUpdates !== false) setTimeout(() => checkForUpdates(false), 4000);
   setInterval(lightingTick, 1000 / 60);
   setInterval(async () => { if (S.show.settings.output.type !== 'none') { S.dmxStatus = await window.msp.dmxStatus(); updateOutStatus(); } }, 2000);
   requestAnimationFrame(uiLoop);
@@ -2457,4 +2641,4 @@ async function boot() {
 boot();
 
 // Debug/test hook (used by the automated end-to-end test).
-window.__msp = { S, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
+window.__msp = { S, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };

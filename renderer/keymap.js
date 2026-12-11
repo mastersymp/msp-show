@@ -6,6 +6,7 @@ export const ACTIONS = [
   { id: 'panic', group: 'Show', label: 'Panic: stop all audio now', keys: ['Escape'] },
   { id: 'pause', group: 'Show', label: 'Pause / resume all audio', keys: ['KeyP'] },
   { id: 'stopAll', group: 'Show', label: 'Fade out all audio', keys: ['Period'] },
+  { id: 'house', group: 'Show', label: 'House lights on / off', keys: ['KeyH'] },
   { id: 'blackout', group: 'Show', label: 'Blackout on / off', keys: ['KeyB'] },
   { id: 'standbyUp', group: 'Cue list', label: 'Move standby up', keys: ['ArrowUp'] },
   { id: 'standbyDown', group: 'Cue list', label: 'Move standby down', keys: ['ArrowDown'] },

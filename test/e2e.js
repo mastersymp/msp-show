@@ -125,6 +125,7 @@ app.whenReady().then(async () => {
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
     await sleep(600);
     check('Esc panics', (await js(`window.__msp.S.runs.size`)) === 0);
+    await js(`window.__msp.S.blackout && document.querySelector('#blackout-btn').click()`);
     // ---- Live page, chases, effects, snapping
     const px = () => (last ? [last[0], last[1], last[2], last[3]] : null);
     await js(`(() => { const m = window.__msp, S = m.S;
@@ -280,10 +281,38 @@ app.whenReady().then(async () => {
     check('stage guide lines fixtures up', aligned);
     await js(`document.querySelector('#tabs button[data-tab="show"]').click()`);
     await sleep(200);
+    // ---- Show-day safety: panic blacks out, house lights override, backups
+    await js(`window.__msp.S.show.cues[0] && window.__msp.fireCue(window.__msp.S.show.cues[0], 1.5)`);
+    await sleep(400);
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    await sleep(400);
+    check('panic stops audio and blacks out lights', (await js(`window.__msp.S.runs.size`)) === 0 && last && last[0] === 0 && (await js(`window.__msp.S.blackout`)), JSON.stringify(px()));
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'H' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'H' });
+    await sleep(1400);
+    check('house lights override blackout', last && last[0] > 150 && last[1] > 150, JSON.stringify(px()));
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/house.png', img.toPNG()));
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'H' });
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'B' });
+    await sleep(1300);
+    const bkFile = await js(`(async () => { await window.__msp.backupNow('test'); return window.msp.backupDir(); })()`);
+    const bks = fs.existsSync(bkFile) ? fs.readdirSync(bkFile).filter((f) => f.endsWith('.stageq')) : [];
+    check('backup written to disk', bks.length > 0, bks.join(', '));
+    check('update version compare', await js(`window.__msp.isNewer('v0.10.0', '0.9.9') && !window.__msp.isNewer('v0.4.0', '0.4.0')`));
+    const saved = await js(`JSON.parse(localStorage.getItem('msp-autosave')).dirty`);
+    check('autosave marks unsaved changes for recovery', saved === true, String(saved));
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'F1' });
     await sleep(300);
     await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/help.png', img.toPNG()));
     check('F1 opens help', await js(`!document.querySelector('#help').classList.contains('hidden')`));
+    // crash recovery: unsaved changes come back after a restart
+    await js(`window.__msp.mutate(() => { window.__msp.S.show.scenes[0].name = 'Unsaved name'; })`);
+    await sleep(900);
+    win.webContents.reload();
+    await sleep(2500);
+    const rec = await js(`({ bar: !document.querySelector('#notice-bar').classList.contains('hidden'), name: window.__msp.S.show.scenes[0].name, text: document.querySelector('#notice-bar').textContent })`);
+    check('crash recovery restores unsaved changes', rec.bar && rec.name === 'Unsaved name', rec.text.slice(0, 80));
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/recovery.png', img.toPNG()));
     check('no renderer errors', logs.length === 0, logs.join(' | '));
   } catch (e) {
     check('exception', false, e.stack || String(e));

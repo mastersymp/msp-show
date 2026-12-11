@@ -24,6 +24,7 @@ export const HELP_SECTIONS = [
       </ul>
       <p><b>Right-click</b> a cue for quick actions: fire it, rename, duplicate, replace the file, show it in Finder, turn SMPTE on or off, set what happens next, insert a new cue after it, move it or delete it. Right-click empty space in the list to add a cue.</p>
       <p><b>Then</b> controls what happens next. <i>Auto-continue</i> fires the next cue at the same time, for example a song together with a light cue. <i>Auto-follow</i> fires the next cue when this one finishes, so songs can run back to back.</p>
+      <p><b>Panic</b> (Esc) stops all audio at once and, unless you turn it off in Settings → Live show, also blacks out the lights and releases every Live button. Press <b>B</b> to bring the lights back. <b>House</b> (H) brings up a working light on every fixture that overrides everything, including Blackout and the GM. Choose its level or a scene in Settings → Show defaults.</p>
       <p><b>Pause</b> (P) holds all audio and the lights freeze with it. <b>Stop all</b> (.) fades out the audio. <b>Panic</b> (Esc) stops all audio in 0.3 s. <b>Blackout</b> (B) and the <b>GM</b> (grand master) fader only affect intensity and colour channels, so moving heads don't swing home.</p>
       <p>Click anywhere on a playing song's waveform to jump there. The lights snap to the right look for that moment.</p>`,
   },
@@ -118,6 +119,16 @@ export const HELP_SECTIONS = [
     html: `
       <p>Shows are saved as <code>.stageq</code> files (File → Save, ⌘S). Audio is linked, not copied, so keep your songs in the same place, or use <b>Replace file…</b> in the inspector if they move. StageQ also autosaves after every change, so an unexpected quit doesn't lose work.</p>
       <p>⌘Z and ⇧⌘Z undo and redo almost any edit.</p>`,
+  },
+  {
+    id: 'backups', title: 'Autosave, backups and updates',
+    html: `
+      <ul>
+        <li><b>Autosave:</b> every change is kept a moment after you make it. If the app or the computer crashes, MSP StageQ opens with your unsaved changes and a green bar asking whether to keep and save them or go back to the last saved version.</li>
+        <li><b>Backups:</b> a copy of the show is written every time you save and every few minutes while you're working (Settings → Autosave &amp; backups). The newest 30 per show are kept. Use <b>File → Restore from Backup…</b> to open one.</li>
+        <li><b>Saving is crash-safe:</b> the show is written to a temporary file first, so a crash mid-save never damages your show file.</li>
+        <li><b>Updates:</b> when a new version is released, a bar at the top tells you and links to the download page. Turn it off or check by hand in Settings → About, or use Help → Check for Updates.</li>
+      </ul>`,
   },
   {
     id: 'tips', title: 'Show-day tips',
