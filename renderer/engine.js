@@ -10,6 +10,16 @@ export const PROFILES = {
   drgbws: { name: 'Dimmer + RGBW + Strobe', channels: ['Dimmer', 'Red', 'Green', 'Blue', 'White', 'Strobe'] },
   rgbwauv: { name: 'RGBWA+UV', channels: ['Red', 'Green', 'Blue', 'White', 'Amber', 'UV'] },
   mover: { name: 'Moving head (basic 8ch)', channels: ['Pan', 'Tilt', 'Dimmer', 'Red', 'Green', 'Blue', 'White', 'Strobe'] },
+  // From the manufacturer's DMX chart (7-channel mode).
+  czgor7: {
+    name: 'Czgor 36W RGB Par (7ch)',
+    channels: ['Dimmer', 'Red', 'Green', 'Blue', 'Strobe', 'Mode', 'Speed'],
+    ranges: {
+      4: [[0, 7, 'No flash'], [8, 255, 'Strobe slow to fast']],
+      5: [[0, 10, 'Manual (DMX colour)'], [11, 60, '7 fixed colours (pick with Speed)'], [61, 110, 'Gradient (speed: Speed)'],
+        [111, 160, 'Pulse (speed: Speed)'], [161, 210, 'Jump (speed: Speed)'], [211, 255, 'Sound active']],
+    },
+  },
   custom: { name: 'Custom', channels: [] },
   library: { name: 'Fixture library', channels: [] },
 };
@@ -182,4 +192,41 @@ export function parseTime(str) {
 
 export function uid(prefix = 'id') {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}${Date.now().toString(36).slice(-3)}`;
+}
+
+// ---------------------------------------------------------------- channel value ranges
+// Some channels do different things across 0-255 (0-10 off, 11-255 strobe slow→fast...).
+// A fixture keeps them as fx.ranges = { [channelIndex]: [[from, to, label], ...] }.
+
+export function channelRanges(fx, i) {
+  const own = fx && fx.ranges && fx.ranges[i];
+  const r = own || (fx && fx.profile !== 'custom' && PROFILES[fx.profile] && PROFILES[fx.profile].ranges && PROFILES[fx.profile].ranges[i]);
+  return Array.isArray(r) && r.length ? r : null;
+}
+
+export function rangeAt(ranges, v) {
+  if (!ranges || v == null) return -1;
+  return ranges.findIndex(([a, b]) => v >= a && v <= b);
+}
+
+// A good value to send for a range: its middle (so "strobe slow→fast" lands mid-speed).
+export function rangeValue([a, b]) {
+  return Math.round((a + b) / 2);
+}
+
+// "0-10 Off" / "11 - 255: Strobe slow→fast" / "200 Sound mode", one per line.
+export function parseRanges(text) {
+  const out = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = line.trim().match(/^(\d{1,3})\s*(?:[-–—~]|to)\s*(\d{1,3})\s*[:=.)\-–—]?\s*(.*)$/i) || line.trim().match(/^(\d{1,3})()\s*[:=.)\-–—]?\s*(.*)$/);
+    if (!m) continue;
+    let a = Math.min(255, Number(m[1])), b = m[2] === '' ? a : Math.min(255, Number(m[2]));
+    if (b < a) [a, b] = [b, a];
+    out.push([a, b, (m[3] || '').trim() || `${a}–${b}`]);
+  }
+  return out.sort((x, y) => x[0] - y[0]);
+}
+
+export function formatRanges(ranges) {
+  return (ranges || []).map(([a, b, l]) => `${a}-${b} ${l}`).join('\n');
 }

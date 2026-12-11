@@ -335,6 +335,27 @@ app.whenReady().then(async () => {
     check('update version compare', await js(`window.__msp.isNewer('v0.10.0', '0.9.9') && !window.__msp.isNewer('v0.4.0', '0.4.0')`));
     const saved = await js(`JSON.parse(localStorage.getItem('msp-autosave')).dirty`);
     check('autosave marks unsaved changes for recovery', saved === true, String(saved));
+    // Channel value ranges: type them on the Patch page, then pick a function from the menu in Scenes & FX.
+    await js(`document.querySelector('#tabs button[data-tab="patch"]').click()`);
+    await sleep(300);
+    await js(`document.querySelector('#patch-panel tr[data-fx="fx1"] button[data-act="edit-ch"]').click()`);
+    await sleep(200);
+    await js(`(() => { const t = document.querySelector('#ch-editor .ce-ranges[data-ch="3"]'); t.value = '0-10 Off\\n11-255 Strobe slow to fast'; document.querySelector('#ce-save').click(); })()`);
+    await sleep(200);
+    const rg = await js(`JSON.stringify(window.__msp.S.show.fixtures.find((f) => f.id === 'fx1').ranges)`);
+    await js(`(() => { const m = window.__msp, S = m.S; m.mutate(() => { S.show.scenes.push({ id: 'rtest', name: 'Range test', color: '#888888', values: {} }); }); S.selectedSceneId = 'rtest'; document.querySelector('#tabs button[data-tab="scenes"]').click(); })()`);
+    await sleep(300);
+    const picked = await js(`(() => { const sel = document.querySelector('#fixture-cards .fx-card[data-fx="fx1"] select.frange[data-ch="3"]'); if (!sel) return 'no menu'; sel.value = '1'; sel.dispatchEvent(new Event('change', { bubbles: true })); return window.__msp.S.show.scenes.find((x) => x.id === 'rtest').values.fx1[3]; })()`);
+    check('channel value ranges: typed on Patch, picked from a menu in the look', rg === '{"3":[[0,10,"Off"],[11,255,"Strobe slow to fast"]]}' && picked === 133, `${rg} -> ${picked}`);
+    // Import a QLC+ fixture file, then add it from the library picker: its value ranges come along.
+    const qxf = fs.readFileSync(path.join(__dirname, 'fixtures', 'czgor-par.qxf'), 'utf8');
+    await js(`document.querySelector('#tabs button[data-tab="patch"]').click()`);
+    await sleep(200);
+    const imp = await js(`(async () => { const m = window.__msp; const f = await m.importFixtureText('czgor-par.qxf', ${JSON.stringify(qxf)}); m.renderPatch(); await new Promise((r) => setTimeout(r, 300));
+      const n0 = m.S.show.fixtures.length; document.querySelector('#fx-add').click(); await new Promise((r) => setTimeout(r, 200));
+      const added = m.S.show.fixtures.slice(n0); return { name: f.n, n: added.length, chs: added[0] && added[0].channels.join(','), ranges: added[0] && JSON.stringify(added[0].ranges && added[0].ranges[4]) }; })()`);
+    check('import a QLC+ fixture file and patch it with its value ranges', imp.name === '36W RGB Par' && imp.n > 0 && imp.chs === 'Dimmer,Red,Green,Blue,Strobe,Mode,Speed' && imp.ranges === '[[0,7,"No flash"],[8,255,"Strobe slow to fast"]]', JSON.stringify(imp));
+    await js(`document.querySelector('#tabs button[data-tab="show"]').click()`);
     // MIDI: a mapped note toggles blackout; MSC GO with a cue number fires that cue; MSC STOP pauses.
     const bo0 = await js(`window.__msp.S.blackout`);
     await js(`(() => { const m = window.__msp; m.mutate(() => { m.midiMap().map['note:1:60'] = 'blackout'; }); m.handleMidi([0x90, 60, 100]); m.handleMidi([0x80, 60, 0]); })()`);

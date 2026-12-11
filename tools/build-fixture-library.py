@@ -8,7 +8,9 @@ Each mode becomes a list of channel names. Channels are renamed to the names MSP
 StageQ understands (Dimmer, Red, Green, Blue, White, Amber, UV, Pan, Tilt, Strobe,
 Shutter...) from what the channel does, so colour pickers, effects, blackout and
 the grand master work on library fixtures. A shutter that is closed at 0 gets an
-"open" default so the fixture isn't dark when no look sets it.
+"open" default so the fixture isn't dark when no look sets it. Channels whose
+DMX range does different things (0-10 off, 11-255 strobe...) carry those ranges
+with a short label each, for the look editor.
 """
 import json, os, sys, re
 
@@ -46,6 +48,57 @@ def role(key, ch):
         return 'Strobe', None
     return key, None
 
+def camel(t):
+    return re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', t or '')
+
+def speed_text(c):
+    a, b = c.get('speedStart'), c.get('speedEnd')
+    if a and b and a != b: return f' {a}→{b}'
+    if c.get('speed'): return f" {c['speed']}"
+    return ''
+
+# One short label for what a DMX range does.
+def cap_label(c):
+    t = c.get('type', '')
+    com = (c.get('comment') or '').strip()
+    if t == 'NoFunction': return com or 'No function'
+    if t == 'ShutterStrobe':
+        eff = c.get('shutterEffect', '')
+        base = {'Open': 'Open', 'Closed': 'Closed (off)', 'Strobe': 'Strobe', 'Pulse': 'Pulse', 'RampUp': 'Ramp up',
+                'RampDown': 'Ramp down', 'RampUpDown': 'Ramp up/down', 'Lightning': 'Lightning', 'Spikes': 'Spikes'}.get(eff, camel(eff) or 'Shutter')
+        if c.get('randomTiming'): base = 'Random ' + base.lower()
+        lab = base + speed_text(c)
+        return f'{lab} ({com})' if com and com.lower() not in lab.lower() else lab
+    if t == 'ColorPreset':
+        if com: return com
+        cols = c.get('colors') or c.get('colorsStart')
+        return 'Colour preset' if not cols else 'Colour ' + '/'.join(cols)
+    if t == 'WheelSlot': return com or (f"Slot {c.get('slotNumber')}" if c.get('slotNumber') is not None else 'Wheel slot')
+    if t == 'WheelRotation' or t == 'WheelShake' or t == 'WheelSlotRotation': return (com or camel(t)) + speed_text(c)
+    if t == 'Effect':
+        n = c.get('effectName') or camel(c.get('effectPreset', '')) or 'Effect'
+        if c.get('soundControlled'): n += ' (sound)'
+        return (f'{n}: {com}' if com and com.lower() not in n.lower() else n) + speed_text(c)
+    if t in ('Speed', 'EffectSpeed'): return (com or ('Effect speed' if t == 'EffectSpeed' else 'Speed')) + speed_text(c)
+    if t == 'Intensity': return com or 'Dimmer'
+    if t == 'ColorIntensity': return com or f"{c.get('color', 'Colour')} level"
+    if t == 'Maintenance': return com or 'Maintenance'
+    if t == 'Generic': return com or 'Function'
+    lab = camel(t)
+    return f'{lab}: {com}' if com else lab
+
+def ranges_of(ch):
+    cs = caps(ch)
+    if len(cs) < 2: return None
+    out = []
+    for c in cs:
+        r = c.get('dmxRange')
+        if not r: return None
+        lo, hi = dmx_value(r[0]), dmx_value(r[1])
+        if lo is None or hi is None: return None
+        out.append([lo, hi, cap_label(c)[:48]])
+    return out
+
 def build(ofl):
     mans = json.load(open(os.path.join(ofl, 'fixtures', 'manufacturers.json')))
     out = []
@@ -67,14 +120,21 @@ def build(ofl):
                 for a, sw in (ch.get('switchChannels') or {}).items():
                     alias[a] = (sw, '')
             modes = []
+            rtable, rindex = [], {}  # range lists shared by this fixture's modes
+            def rid(rg):
+                key = json.dumps(rg)
+                if key not in rindex: rindex[key] = len(rtable); rtable.append(rg)
+                return rindex[key]
             for m in d.get('modes', []):
-                names, defaults, ok = [], {}, True
+                names, defaults, ranges, ok = [], {}, {}, True
                 for ref in m.get('channels', []):
                     if ref is None: names.append('(unused)'); continue
                     if not isinstance(ref, str): ok = False; break  # matrix inserts: skip mode
                     if ref in avail:
                         n, dv = role(ref, avail[ref])
                         if dv: defaults[len(names)] = dv
+                        rg = ranges_of(avail[ref])
+                        if rg: ranges[len(names)] = rid(rg)
                         names.append(n)
                     elif ref in alias:
                         parent, suf = alias[ref]
@@ -84,9 +144,9 @@ def build(ofl):
                         names.append(ref)
                 if not ok or not names: continue
                 # make repeated role names unique except colour/dimmer (pixel bars repeat those on purpose)
-                modes.append({'n': m.get('name', ''), 's': m.get('shortName', ''), 'c': names, **({'d': defaults} if defaults else {})})
+                modes.append({'n': m.get('name', ''), 's': m.get('shortName', ''), 'c': names, **({'d': defaults} if defaults else {}), **({'r': ranges} if ranges else {})})
             if not modes: skipped += 1; continue
-            out.append({'m': mname, 'n': d['name'], 'k': f'{mkey}/{fn[:-5]}', 'cat': d.get('categories', []), 'modes': modes})
+            out.append({'m': mname, 'n': d['name'], 'k': f'{mkey}/{fn[:-5]}', 'cat': d.get('categories', []), 'modes': modes, **({'rt': rtable} if rtable else {})})
     return out, skipped
 
 if __name__ == '__main__':
