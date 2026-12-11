@@ -101,7 +101,7 @@
           <label>Fade <input id="tl-fade" type="number" min="0" step="0.1" value="1" class="num" />s</label>
           <button id="tl-add" title="Add look at playhead / cursor (M)">Add at playhead</button>
           <button id="tl-record" title="Arm: number keys 1-9 drop scene 1-9 at the playhead (R)">● Rec</button>
-          <label title="Show the timeline's look on stage while you move the cursor"><input type="checkbox" id="tl-preview" /> Live preview</label>
+          <label id="tl-preview-wrap" title="While nothing is playing: the lights (rig and virtual stage) show the timeline's look at the blue cursor"><input type="checkbox" id="tl-preview" /> Live preview</label><span id="tl-following" class="muted small hidden">Playing: lights follow the song</span>
           <button id="tl-play-cursor" title="Play this cue from the cursor">▶ From cursor</button>
           <button id="tl-zoom-out">−</button><button id="tl-zoom-in">+</button><button id="tl-fit">Fit</button>
         </div>

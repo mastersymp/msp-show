@@ -1549,6 +1549,10 @@ function uiLoop() {
   }
   $('#pause-btn').textContent = runs.length && runs.every((r) => r.paused) ? 'Resume' : 'Pause';
   $('#tl-record').classList.toggle('armed', S.record);
+  // Live preview only applies while nothing plays; say so instead of looking broken.
+  const playingNow = runs.some((r) => !r.paused);
+  $('#tl-preview-wrap').classList.toggle('dim', playingNow);
+  $('#tl-following').classList.toggle('hidden', !playingNow);
   renderCueListStatus();
   updateMonitor();
   updateLiveUi();
