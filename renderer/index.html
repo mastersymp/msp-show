@@ -33,6 +33,7 @@
   <nav id="tabs">
     <button data-tab="show" class="active">Show</button>
     <button data-tab="scenes">Scenes</button>
+    <button data-tab="stage">Stage</button>
     <button data-tab="patch">Patch</button>
     <button data-tab="settings">Settings</button>
     <div class="spacer"></div>
@@ -60,7 +61,12 @@
             <div id="drop-hint">Drop audio files here, or click + Audio</div>
           </div>
         </div>
-        <div id="inspector" class="panel"></div>
+        <div id="right-col">
+          <div id="inspector" class="panel"></div>
+          <div id="mini-stage-panel" class="panel">
+            <canvas id="mini-stage" title="Live stage preview (Stage tab to edit)"></canvas>
+          </div>
+        </div>
       </div>
       <div id="timeline-panel" class="panel">
         <div class="toolbar" id="tl-toolbar">
@@ -90,6 +96,23 @@
         <ul id="scene-list"></ul>
       </div>
       <div id="scene-editor" class="panel"></div>
+    </section>
+
+    <section id="tab-stage" class="tab">
+      <div class="panel" id="stage-panel">
+        <div class="toolbar">
+          <strong>Virtual stage</strong>
+          <span class="muted">Drag fixtures to place them (Shift snaps). It shows the live DMX output, so it works with or without a real rig.</span>
+          <div class="spacer"></div>
+          <button id="stage-arrange">Arrange on truss</button>
+          <label>Background <input type="color" id="stage-bg" /></label>
+          <label>Floor <input type="range" id="stage-floor" min="50" max="98" /></label>
+          <label>Haze <input type="range" id="stage-haze" min="0" max="100" /></label>
+          <label><input type="checkbox" id="stage-labels" /> Labels</label>
+        </div>
+        <canvas id="stage-canvas"></canvas>
+      </div>
+      <div class="panel" id="stage-props"></div>
     </section>
 
     <section id="tab-patch" class="tab">
