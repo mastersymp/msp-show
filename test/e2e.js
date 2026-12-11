@@ -162,6 +162,14 @@ app.whenReady().then(async () => {
     const seen = new Set();
     for (let i = 0; i < 14; i++) { await sleep(90); if (last) seen.add(`${last[1]}/${last[3]}`); }
     check('chase steps between red and blue', seen.has('255/0') && seen.has('0/255'), [...seen].join(' '));
+    // A clicked live button keeps running on the rig whatever page is open.
+    for (const tab of ['show', 'scenes', 'stage', 'patch', 'settings']) {
+      await js(`document.querySelector('#tabs button[data-tab="${tab}"]').click()`);
+      const s2 = new Set();
+      for (let i = 0; i < 8; i++) { await sleep(90); if (last) s2.add(`${last[1]}/${last[3]}`); }
+      check(`live chase keeps running on the ${tab} page`, s2.has('255/0') && s2.has('0/255'), [...s2].join(' '));
+    }
+    await js(`document.querySelector('#tabs button[data-tab="live"]').click()`);
     await js(`window.__msp.pressLive('b4')`);
     const strobe = new Set();
     for (let i = 0; i < 12; i++) { await sleep(45); if (last) strobe.add(last[0]); }
