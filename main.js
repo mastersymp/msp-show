@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, Menu, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, session, shell, net } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const { DmxOutputManager } = require('./src/dmx-output');
@@ -64,6 +64,9 @@ function buildMenu() {
         { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', click: () => sendMenu('save-as') },
         { type: 'separator' },
         { label: 'Add Audio Cues…', accelerator: 'CmdOrCtrl+Shift+A', click: () => sendMenu('add-audio') },
+        { type: 'separator' },
+        { label: 'Restore from Backup…', click: () => sendMenu('restore-backup') },
+        { label: 'Show Backups Folder', click: () => shell.openPath(backupDir()) },
         ...(isMac ? [] : [{ type: 'separator' }, { label: 'Settings…', accelerator: 'CmdOrCtrl+,', registerAccelerator: false, click: () => sendMenu('settings') }, { type: 'separator' }, { role: 'quit' }]),
       ],
     },
@@ -73,6 +76,7 @@ function buildMenu() {
       submenu: [
         { label: 'Panic (stop everything)', accelerator: 'Escape', registerAccelerator: false, click: () => sendMenu('panic') },
         { label: 'Blackout toggle', accelerator: 'CmdOrCtrl+B', click: () => sendMenu('blackout') },
+        { label: 'House lights toggle', click: () => sendMenu('house') },
       ],
     },
     { role: 'viewMenu' },
@@ -83,6 +87,7 @@ function buildMenu() {
         { label: 'How to Use MSP StageQ', accelerator: 'F1', registerAccelerator: false, click: () => sendMenu('help') },
         { label: 'Keyboard Shortcuts', click: () => sendMenu('shortcuts') },
         { type: 'separator' },
+        { label: 'Check for Updates…', click: () => sendMenu('check-updates') },
         { label: 'MSP StageQ on GitHub', click: () => shell.openExternal('https://github.com/mastersymp/msp-stage-q') },
       ],
     },
@@ -132,7 +137,10 @@ ipcMain.handle('show:save', async (_e, { filePath, data, saveAs }) => {
     if (r.canceled || !r.filePath) return null;
     target = r.filePath;
   }
-  await fs.writeFile(target, JSON.stringify(data, null, 2), 'utf8');
+  // Write to a temp file then rename, so a crash mid-save never leaves a half-written show.
+  const tmp = `${target}.saving`;
+  await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
+  await fs.rename(tmp, target);
   app.addRecentDocument(target);
   return target;
 });
@@ -158,6 +166,59 @@ ipcMain.handle('dmx:status', () => dmx.status());
 ipcMain.on('dmx:frame', (_e, data) => dmx.setFrame(data));
 
 ipcMain.handle('shell:reveal', (_e, p) => shell.showItemInFolder(p));
+
+// Only our own download page / repo can be opened from the renderer.
+ipcMain.handle('shell:open-external', (_e, url) => {
+  if (typeof url === 'string' && /^https:\/\/(mastersymp\.github\.io\/msp-stage-q|github\.com\/mastersymp\/msp-stage-q)(\/|$)/.test(url)) return shell.openExternal(url);
+  return false;
+});
+
+// ---------- Backups ----------
+
+function backupDir() { return path.join(app.getPath('userData'), 'Backups'); }
+const KEEP_BACKUPS = 30;
+
+ipcMain.handle('backup:write', async (_e, { name, data }) => {
+  const dir = backupDir();
+  await fs.mkdir(dir, { recursive: true });
+  const safe = String(name || 'Untitled').replace(/[^\w\- .()&]+/g, '_').slice(0, 80) || 'Untitled';
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}`;
+  const file = path.join(dir, `${safe} ${stamp}.stageq`);
+  await fs.writeFile(file, JSON.stringify(data), 'utf8');
+  // keep the newest KEEP_BACKUPS for this show
+  const mine = (await fs.readdir(dir)).filter((f) => f.startsWith(`${safe} `) && f.endsWith('.stageq')).sort();
+  for (const old of mine.slice(0, Math.max(0, mine.length - KEEP_BACKUPS))) await fs.unlink(path.join(dir, old)).catch(() => {});
+  return file;
+});
+
+ipcMain.handle('backup:open', async () => {
+  const dir = backupDir();
+  await fs.mkdir(dir, { recursive: true });
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Restore from backup', defaultPath: dir, properties: ['openFile'],
+    filters: [{ name: 'MSP StageQ show', extensions: ['stageq', 'mspshow', 'json'] }],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  return { path: r.filePaths[0], data: JSON.parse(await fs.readFile(r.filePaths[0], 'utf8')) };
+});
+ipcMain.handle('backup:dir', () => backupDir());
+
+// Latest release info for the in-app update alert (fetched here so the page's CSP stays closed).
+ipcMain.handle('update:latest', async () => {
+  try {
+    const r = await net.fetch('https://api.github.com/repos/mastersymp/msp-stage-q/releases/latest', { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'MSP-StageQ' } });
+    if (!r.ok) return { error: `GitHub said ${r.status}` };
+    const j = await r.json();
+    return { tag_name: j.tag_name, html_url: j.html_url };
+  } catch (e) { return { error: String(e && e.message || e) }; }
+});
+ipcMain.handle('backup:reveal', () => shell.openPath(backupDir()));
+
+ipcMain.handle('show:read', async (_e, p) => {
+  try { return JSON.parse(await fs.readFile(p, 'utf8')); } catch { return null; }
+});
 
 // ---------- App lifecycle ----------
 

@@ -17,6 +17,13 @@ contextBridge.exposeInMainWorld('msp', {
   dmxStatus: () => ipcRenderer.invoke('dmx:status'),
   sendDmxFrame: (u8) => ipcRenderer.send('dmx:frame', u8),
   reveal: (p) => ipcRenderer.invoke('shell:reveal', p),
+  openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
+  writeBackup: (name, data) => ipcRenderer.invoke('backup:write', { name, data }),
+  openBackup: () => ipcRenderer.invoke('backup:open'),
+  backupDir: () => ipcRenderer.invoke('backup:dir'),
+  revealBackups: () => ipcRenderer.invoke('backup:reveal'),
+  readShow: (p) => ipcRenderer.invoke('show:read', p),
+  latestRelease: () => ipcRenderer.invoke('update:latest'),
   onMenu: (fn) => ipcRenderer.on('menu', (_e, cmd) => fn(cmd)),
   pathForFile: (file) => {
     try { return webUtils.getPathForFile(file); } catch { return ''; }
