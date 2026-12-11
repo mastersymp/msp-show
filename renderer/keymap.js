@@ -12,6 +12,7 @@ export const ACTIONS = [
   { id: 'moveCueUp', group: 'Cue list', label: 'Move cue up in list', keys: ['Mod+ArrowUp'] },
   { id: 'moveCueDown', group: 'Cue list', label: 'Move cue down in list', keys: ['Mod+ArrowDown'] },
   { id: 'deleteItem', group: 'Cue list', label: 'Delete selected marker or cue', keys: ['Backspace', 'Delete'] },
+  { id: 'toggleInfo', group: 'Timeline', label: 'Switch waveform / cue info (swap layout)', keys: ['KeyI'] },
   { id: 'addLook', group: 'Timeline', label: 'Add look at playhead / cursor', keys: ['KeyM'] },
   { id: 'record', group: 'Timeline', label: 'Arm record (then 1-9 drop looks)', keys: ['KeyR'] },
   { id: 'nudgeLeft', group: 'Timeline', label: 'Nudge marker 0.1 s earlier', keys: ['ArrowLeft'] },

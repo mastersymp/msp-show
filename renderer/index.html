@@ -68,6 +68,7 @@
             <button id="add-light" title="Add a lighting cue">+ Light</button>
             <button id="add-stop" title="Add a stop-all cue">+ Stop</button>
             <div class="spacer"></div>
+            <label class="edit-toggle" title="Show the live stage view on this page (hide it for audio-only shows)"><input type="checkbox" id="show-stage-toggle" checked /> Stage view</label>
             <button id="cue-up" title="Move up (⌘↑)">↑</button>
             <button id="cue-down" title="Move down (⌘↓)">↓</button>
             <button id="cue-del" title="Delete cue">Delete</button>
@@ -81,7 +82,7 @@
           </div>
         </div>
         <div id="right-col">
-          <div id="inspector" class="panel"></div>
+          <div id="insp-slot-side"><div id="inspector" class="panel"></div></div>
           <div id="mini-stage-panel" class="panel">
             <canvas id="mini-stage" title="Live stage preview (Stage tab to edit)"></canvas>
           </div>
@@ -89,6 +90,7 @@
       </div>
       <div id="timeline-panel" class="panel">
         <div class="toolbar" id="tl-toolbar">
+          <div class="seg tl-view hidden" id="tl-view"><button data-view="wave" class="on" title="Show the waveform and lighting (I)">Waveform</button><button data-view="info" title="Show the cue info (I)">Cue info</button></div>
           <strong id="tl-title">Lighting timeline</strong>
           <span class="muted" id="tl-hint">Click to set cursor (or seek while playing) · double-click to add a look · drag markers · right-click deletes · ⌘-scroll zooms</span>
           <div class="spacer"></div>
@@ -104,9 +106,16 @@
           <label id="tl-preview-wrap" title="While nothing is playing: the lights (rig and virtual stage) show the timeline's look at the blue cursor"><input type="checkbox" id="tl-preview" /> Live preview</label><span id="tl-following" class="muted small hidden">Playing: lights follow the song</span>
           <button id="tl-play-cursor" title="Play this cue from the cursor">▶ From cursor</button>
           <button id="tl-zoom-out">−</button><button id="tl-zoom-in">+</button><button id="tl-fit">Fit</button>
+          <select id="insp-pos" title="Where the cue info goes">
+            <option value="under">Cue info: under waveform</option>
+            <option value="swap">Cue info: swap with waveform</option>
+            <option value="side">Cue info: beside cue list</option>
+          </select>
         </div>
         <canvas id="tl-canvas"></canvas>
+        <div id="insp-slot-swap"></div>
         <div id="tl-events-scroll"><table id="tl-events"><thead><tr><th>Time</th><th>Look / chase / effect</th><th>Fade (s)</th><th>Length (s)</th><th></th></tr></thead><tbody></tbody></table></div>
+        <div id="insp-slot-under"></div>
       </div>
     </section>
 
@@ -206,6 +215,7 @@
     </div>
   </div>
 
+  <div id="ctxmenu" class="hidden" role="menu"></div>
   <div id="toast"></div>
   <script type="module" src="app.js"></script>
 </body>
