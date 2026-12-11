@@ -6,7 +6,7 @@ export const HELP_SECTIONS = [
       <p>MSP StageQ plays your songs like a cue list and runs your lights from each song's playhead, so the lighting always matches where the song is. Five steps get you from nothing to a running show:</p>
       <ol>
         <li><b>Patch your lights.</b> In <b>Patch</b>, choose a fixture type, how many, and the start address. Then click <b>Add</b>.</li>
-        <li><b>Make some looks.</b> In <b>Scenes</b>, click <b>+ New</b>, tick some fixtures, and pick a colour or move the faders. Turn on <b>Live on stage</b> to see the look on the rig while you build it.</li>
+        <li><b>Make some looks.</b> In <b>Scenes &amp; FX</b>, click <b>+ New</b>, tick some fixtures, and pick a colour or move the faders. Turn on <b>Live on stage</b> to see the look on the rig while you build it.</li>
         <li><b>Add songs.</b> In <b>Show</b>, click <b>+ Audio</b>, or drag audio files onto the cue list.</li>
         <li><b>Light each song.</b> Select a song, pick a look under <b>Look</b> above the waveform, and double-click the waveform where it should change. Or press <b>GO</b>, arm <b>● Rec</b>, and tap 1-9 in time with the music.</li>
         <li><b>Connect your DMX.</b> In <b>Settings → DMX output</b>, choose your interface and click <b>Connect</b>. The dot in the top-right turns green.</li>
@@ -45,6 +45,38 @@ export const HELP_SECTIONS = [
     html: `
       <p><b>Patch</b> lists your fixtures and their DMX addresses on universe 1. The built-in types cover dimmers, RGB/RGBW pars and LED bars, RGBWA+UV, and a basic 8-channel moving head. For anything else, use <b>Custom</b> and list its channels in order, for example <code>Dimmer, Red, Green, Blue, Strobe</code>. Channel names matter: StageQ recognises Dimmer, Red, Green, Blue, White, Amber, UV, Strobe, Pan and Tilt.</p>
       <p>In <b>Scenes</b>, tick several fixtures and moving one fader moves the same channel on all of them. The colour dots and the Intensity slider also apply to every ticked fixture. Faders you touch become part of the look. Click a value to take that channel out of the look again.</p>`,
+  },
+  {
+    id: 'chases', title: 'Chases and effects',
+    html: `
+      <p>In <b>Scenes &amp; FX</b>, switch between <b>Scenes</b>, <b>Chases</b> and <b>Effects</b> at the top of the list.</p>
+      <ul>
+        <li>A <b>chase</b> steps through scenes in time. Set the speed in BPM and how many beats each step lasts. Choose <i>Loop</i>, <i>Bounce</i> or <i>Random</i>, and add a crossfade so steps blend into each other.</li>
+        <li>An <b>effect</b> is a built-in movement: <i>Strobe</i>, <i>Pulse</i> and <i>Sweep</i> work on intensity over whatever look is on stage. <i>Colour fade</i> and <i>Rainbow</i> take over the colour. Tick the fixtures it should run on (none ticked means all). <i>Spread</i> offsets the fixtures so the effect ripples across the rig.</li>
+        <li>Tick <b>Follow tap tempo</b> to lock a chase or effect to the tempo you tap on the Live page.</li>
+        <li>Turn on <b>Live on stage</b> to watch it on the rig while you edit.</li>
+      </ul>
+      <p>To put one on a song, pick it under <b>Look</b> above the waveform and double-click the waveform. Chases and effects show as blocks on the top row of the lane. Drag a block to move it, drag its right edge to make it longer or shorter, and set its fade in the list below. It fades in and out by that time and plays over the song's looks.</p>`,
+  },
+  {
+    id: 'live', title: 'Live page',
+    html: `
+      <p>The <b>Live</b> page is a grid of buttons for busking: fire any scene, chase or effect on demand, over the top of the cue list and song timelines.</p>
+      <ul>
+        <li>Click a button to fire it. <i>Toggle</i> buttons stay on until you click again. <i>Flash</i> buttons stay on only while you hold them.</li>
+        <li>The latest button wins where two use the same channels. Releasing a button hands those channels back to the timeline or last cue.</li>
+        <li><b>Release all</b> (X) clears every live button. <b>Live master</b> scales all live buttons together.</li>
+        <li><b>TAP</b> (T) a few times in time with the music to set the BPM. The dot flashes on the beat.</li>
+      </ul>
+      <p>Tick <b>Edit buttons</b> to add buttons, choose what each one fires, set its label, colour, fade and mode, and drag to reorder them. Buttons with the same <b>Group</b> name replace each other, like radio buttons.</p>
+      <p><b>Keys and foot pedals.</b> In edit mode, click <b>Set</b> next to <i>Key or foot pedal</i> and press the key or pedal. Most USB foot pedals type a normal key such as Page Down. On the Live page a button key wins over the normal shortcut. On other pages it only fires if the key isn't already a shortcut.</p>`,
+  },
+  {
+    id: 'snap', title: 'Snap to grid and lining up',
+    html: `
+      <p><b>Timeline.</b> Tick <b>Snap to grid</b> above the waveform and choose the grid size: a fraction of a second, a <i>Beat</i> or a <i>Bar</i>. For Beat and Bar, set the song's <b>tempo</b> and <b>First beat at</b> in the cue inspector so the grid sits on the music. Markers and blocks you add or drag then land on the grid.</p>
+      <p>While you drag, a guide line shows the exact time. It turns <span style="color:#7fae1e"><b>green</b></span> when the marker is on the grid or lined up with another marker or block edge. Markers also pull towards each other when they're close, even with snapping off. Hold <b>Alt/Option</b> while dragging to move freely.</p>
+      <p><b>Virtual stage.</b> Tick <b>Snap to grid</b> to place fixtures on a grid, and <b>Guides</b> to show green lines when a fixture lines up with another one or the centre of the stage. Shift-click (or ⌘-click) to select several fixtures and drag them together. <b>Line up row</b>, <b>Line up column</b> and <b>Space evenly</b> tidy up the selected fixtures. Hold Shift while dragging to turn snapping on or off for that drag, or Alt to ignore guides.</p>`,
   },
   {
     id: 'stage', title: 'Virtual stage',

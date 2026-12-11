@@ -214,3 +214,46 @@ table.keys td.kl { color: var(--text); font-family: Figtree, sans-serif; width: 
 #help-body h2 { font: 800 19px Figtree, sans-serif; color: var(--ch); margin: 24px 0 8px; }
 #help-body code { font-family: 'IBM Plex Mono', monospace; background: var(--panel2); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
 #help-body li { margin: 4px 0; }
+
+/* segmented switch (MSP theme) */
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; padding: 3px; background: var(--panel2); gap: 2px; margin: 8px 8px 0; }
+.seg button { border: 0; background: none; color: var(--muted); border-radius: 7px; padding: 5px 10px; flex: 1; }
+.seg button.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px #0003; }
+
+/* live page */
+#live-panel { flex: 1; min-width: 0; }
+#live-side { width: 300px; flex: none; padding: 12px; overflow: auto; gap: 10px; }
+#live-side.hidden-side { display: none; }
+#live-grid { flex: 1; overflow: auto; padding: 14px; display: grid; gap: 12px; align-content: start; }
+.lbtn { position: relative; aspect-ratio: 1.35; border-radius: 12px; border: 2px solid var(--line); background: var(--panel2); color: var(--text);
+  display: flex; flex-direction: column; justify-content: flex-end; padding: 10px 12px; text-align: left; font: 800 16px Figtree, sans-serif; overflow: hidden; cursor: pointer; }
+.lbtn .bar { position: absolute; left: 0; top: 0; right: 0; height: 6px; }
+.lbtn .kind { font: 600 10px Figtree; letter-spacing: 1.5px; text-transform: uppercase; color: var(--muted); }
+.lbtn .key { position: absolute; top: 12px; right: 10px; }
+.lbtn .mode { position: absolute; top: 14px; left: 12px; font: 600 10px Figtree; color: var(--muted); letter-spacing: 1px; }
+.lbtn.on { border-color: var(--c); box-shadow: 0 0 0 2px var(--c), 0 0 22px color-mix(in srgb, var(--c) 55%, transparent); background: color-mix(in srgb, var(--c) 22%, var(--panel2)); }
+.lbtn.sel { outline: 2px dashed var(--ch); outline-offset: 3px; }
+.lbtn.dragover { outline: 2px solid var(--acc); }
+.lbtn.missing { opacity: .5; }
+.lbtn.addtile { border-style: dashed; color: var(--muted); align-items: center; justify-content: center; font-size: 28px; }
+button.tap { font-weight: 900; letter-spacing: 2px; min-width: 64px; }
+button.tap.hit { background: var(--gold); color: #151510; }
+.beat { width: 12px; height: 12px; border-radius: 50%; background: var(--line); display: inline-block; }
+.beat.on { background: var(--gold); box-shadow: 0 0 8px var(--gold); }
+.edit-toggle { padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.chase-steps { display: flex; flex-direction: column; gap: 4px; }
+.chase-step { display: flex; align-items: center; gap: 8px; padding: 4px 6px; background: var(--panel2); border-radius: 6px; }
+.chase-step .n { width: 22px; color: var(--muted); font: 600 11px 'IBM Plex Mono', monospace; }
+.chase-step.cur { box-shadow: inset 3px 0 0 var(--gold); }
+.colors-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.colors-row input[type=color] { width: 34px; height: 26px; padding: 0; border: none; background: none; }
+.fx-fixtures { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.lbtn .lvl { position: absolute; left: 0; bottom: 0; height: 4px; width: calc(var(--lvl, 0) * 100%); background: var(--c); }
+.lbtn .sub { font: 500 11px Figtree; color: var(--muted); margin-top: 2px; }
+#live-side h3 { margin: 4px 0 2px; }
+#live-side .grid.col label { display: flex; flex-direction: column; gap: 3px; }
+#live-side .active-list { display: flex; flex-direction: column; gap: 4px; }
+#live-side .active-list div { display: flex; align-items: center; gap: 6px; }
+.kbd.capturing { background: var(--gold); color: #151510; }
+#live-side .grid.col label { align-items: flex-start; text-align: left; }
+#live-side .grid.col label > span { display: flex; align-items: center; gap: 6px; }
