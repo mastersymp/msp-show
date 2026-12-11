@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, Menu, session, shell, net } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, session, shell, net, powerSaveBlocker } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const { DmxOutputManager } = require('./src/dmx-output');
@@ -161,7 +161,19 @@ ipcMain.on('app:force-close', () => {
 });
 
 ipcMain.handle('dmx:list-ports', () => DmxOutputManager.listSerialPorts());
-ipcMain.handle('dmx:configure', (_e, config) => dmx.configure(config));
+// While DMX is going out, stop macOS App Nap (and system sleep) from slowing the
+// app down when its window is hidden or in the background, so looks, chases and
+// effects keep running on the rig.
+let keepAwakeId = null;
+function keepRunning(on) {
+  if (on && keepAwakeId == null) keepAwakeId = powerSaveBlocker.start('prevent-app-suspension');
+  if (!on && keepAwakeId != null) { powerSaveBlocker.stop(keepAwakeId); keepAwakeId = null; }
+}
+ipcMain.handle('dmx:configure', async (_e, config) => {
+  const res = await dmx.configure(config);
+  keepRunning(!!config && config.type && config.type !== 'none');
+  return res;
+});
 ipcMain.handle('dmx:status', () => dmx.status());
 ipcMain.on('dmx:frame', (_e, data) => dmx.setFrame(data));
 

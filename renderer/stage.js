@@ -1,6 +1,6 @@
 // 2D virtual stage: draws every patched fixture with the colour and intensity
 // it is receiving in the live DMX frame, as a front view with beams falling to the floor.
-import { fixtureChannels } from './engine.js';
+import { fixtureChannels, channelRanges } from './engine.js';
 
 export const SHAPES = { par: 'Par / wash', spot: 'Spot (narrow)', bar: 'LED bar', mover: 'Moving head', blinder: 'Blinder / flood' };
 
@@ -36,7 +36,10 @@ export function fixtureLight(fx, frame) {
   const norm = 255 / max;
   let intensity = level * (dim === null ? 1 : dim / 255);
   const strobe = get(/^(strobe|shutter)$/i);
-  if (strobe && strobe > 10) {
+  const si = chs.findIndex((n) => /^(strobe|shutter)$/i.test(n));
+  const sr = si >= 0 ? channelRanges(fx, si) : null;
+  const strobeFrom = sr ? (sr.find(([, , l]) => /strobe|flash/i.test(l) && !/no /i.test(l)) || [11])[0] : 11;
+  if (strobe && strobe >= strobeFrom) {
     const hz = 1 + (strobe / 255) * 19;
     if (Math.floor(performance.now() / (500 / hz)) % 2) intensity = 0;
   }

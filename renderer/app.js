@@ -1,12 +1,14 @@
 import {
   PROFILES, fixtureChannels, fixtureFootprint, timelineLook, fadeLook, targetFor, finalizeFrame,
   patchConflicts, nextFreeAddress, formatTime, parseTime, uid, applyTarget, fixtureTypeName,
+  channelRanges, rangeAt, rangeValue, parseRanges, formatRanges,
 } from './engine.js';
 import { AudioEngine } from './audio.js';
 import { Timeline, hexA, textOn, isLayer } from './timeline.js';
 import { EFFECT_TYPES, newChase, newEffect, applyChase, applyEffect, applyTimelineLayers, tapTempo, beatSeconds } from './fx.js';
 import { LTC_RATES, parseTimecode, tcAtPosition, formatTc, LtcReader, tcToSeconds, rateInfo, renderLtc } from './ltc.js';
 import { parseMidi, midiKey, describeMidiKey, mscForUs } from './midi.js';
+import { importFixtureFile } from './fixture-import.js';
 import { StageView, SHAPES, DEFAULT_STAGE, defaultPlacement, STAGE_GRID } from './stage.js';
 import { ACTIONS, WORKS_WHILE_TYPING, mergeKeymap, defaultKeymap, comboFromEvent, findAction, formatCombo } from './keymap.js';
 import { HELP_SECTIONS } from './help.js';
@@ -1204,10 +1206,16 @@ function fixtureCard(fx, sc) {
     <div class="faders">
       ${chs.map((n, i) => {
         const inc = vals[i] !== undefined;
-        return `<div class="fader ${inc ? 'inc' : ''}">
+        const rg = channelRanges(fx, i);
+        const cur = inc ? rangeAt(rg, vals[i]) : -1;
+        return `<div class="fader ${inc ? 'inc' : ''} ${rg ? 'ranged' : ''}">
           <span class="fval" data-ch="${i}" title="${inc ? 'Click to remove from look' : 'Not in look'}">${inc ? vals[i] : '–'}</span>
-          <input type="range" orient="vertical" min="0" max="255" value="${vals[i] ?? 0}" data-ch="${i}" />
+          <input type="range" orient="vertical" min="0" max="255" value="${vals[i] ?? 0}" data-ch="${i}" ${rg ? `title="${esc(rg.map(([a, b, l]) => `${a}-${b} ${l}`).join('\n'))}"` : ''} />
           <span class="fname" title="${esc(n)}">${esc(n)}</span>
+          ${rg ? `<select class="frange" data-ch="${i}" title="What this channel does at each value">
+            <option value="" ${cur < 0 ? 'selected' : ''}>${inc ? 'Other value' : 'Choose…'}</option>
+            ${rg.map(([a, b, l], k) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(l)} (${a}${b !== a ? `–${b}` : ''})</option>`).join('')}
+          </select>` : ''}
         </div>`;
       }).join('')}
     </div>
@@ -1454,6 +1462,8 @@ function renderPatch() {
         <label>Search <input id="lib-q" placeholder="e.g. Chauvet SlimPAR, ADJ Mega, Martin MAC" size="34" value="${esc(patchUi.q)}" /></label>
         <label>Kind <select id="lib-cat"><option value="">Any</option>${['Color Changer', 'Moving Head', 'Dimmer', 'Strobe', 'Pixel Bar', 'Blinder', 'Effect', 'Scanner', 'Laser', 'Smoke', 'Hazer'].map((c) => `<option ${patchUi.cat === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
         <span class="muted small" id="lib-count"></span>
+        <button id="lib-import" title="Open Fixture Library .json or QLC+ .qxf">Import fixture file…</button>
+        <input type="file" id="lib-import-file" accept=".json,.qxf,application/json,text/xml" class="hidden" />
       </div>
       <div class="lib-row">
         <select id="lib-results" size="9"></select>
@@ -1471,23 +1481,91 @@ function renderPatch() {
         <td><input data-pf="address" type="number" min="1" max="512" value="${fx.address}" class="num" /></td>
         <td>${fx.address}–${fx.address + fixtureFootprint(fx) - 1}</td>
         <td class="muted">${fixtureChannels(fx).map(esc).join(', ')}</td>
-        <td><button data-act="del-fx" class="link">Remove</button></td>
+        <td><button data-act="edit-ch" class="link">${fx.ranges && Object.keys(fx.ranges).length ? 'Channels ✓' : 'Channels…'}</button> <button data-act="del-fx" class="link">Remove</button></td>
       </tr>`).join('') || '<tr><td colspan="6" class="muted">No fixtures patched</td></tr>'}
       </tbody>
-    </table>`;
+    </table>
+    ${renderChannelEditor()}`;
   if (patchUi.profile === 'library') renderLibResults();
 }
 
 // ---------------------------------------------------------------- fixture library (Open Fixture Library data, bundled)
 
-const patchUi = { profile: 'library', q: '', cat: '', key: '', mode: 0 };
+const patchUi = { profile: 'library', q: '', cat: '', key: '', mode: 0, edit: null };
+
+// Fixtures that are the same type as fx (same model/profile and channel list).
+const sameTypeAs = (fx) => S.show.fixtures.filter((f) => fixtureTypeName(f) === fixtureTypeName(fx) && fixtureChannels(f).join('|') === fixtureChannels(fx).join('|'));
+
+// Channel names and what each value range does, typed in from the fixture's manual.
+function renderChannelEditor() {
+  const fx = S.show.fixtures.find((f) => f.id === patchUi.edit);
+  if (!fx) return '';
+  const same = sameTypeAs(fx);
+  return `<div class="panel ch-editor" id="ch-editor">
+    <h3>Channels: ${esc(fx.name)} <span class="muted small">${esc(fixtureTypeName(fx))}</span></h3>
+    <p class="muted small">Name each channel. Where one channel does different things across 0-255 (like a budget par's strobe or mode channel), type the ranges from the manual, one per line: <code>0-10 Off</code>, <code>11-255 Strobe slow to fast</code>. In Scenes &amp; FX that channel then gets a menu of its functions.</p>
+    <table class="patch ch-table"><thead><tr><th>Ch</th><th>DMX</th><th>Name</th><th>Value ranges (optional)</th></tr></thead><tbody>
+      ${fixtureChannels(fx).map((n, i) => `<tr>
+        <td>${i + 1}</td><td class="muted">${fx.address + i}</td>
+        <td><input class="ce-name" data-ch="${i}" value="${esc(n)}" size="14" /></td>
+        <td><textarea class="ce-ranges" data-ch="${i}" rows="${Math.min(8, Math.max(2, (channelRanges(fx, i) || []).length + 1))}" cols="44" placeholder="e.g. 0-10 Off&#10;11-255 Strobe slow to fast">${esc(formatRanges(channelRanges(fx, i)))}</textarea></td>
+      </tr>`).join('')}
+    </tbody></table>
+    <p><button class="link" id="ce-addch">+ Add a channel</button></p>
+    <p>${same.length > 1 ? `<label><input type="checkbox" id="ce-all" checked /> Apply to all ${same.length} fixtures of this type</label> ` : ''}
+      <button id="ce-save" class="primary">Save channels</button> <button id="ce-cancel">Close</button></p>
+  </div>`;
+}
+
+function saveChannelEditor() {
+  const fx = S.show.fixtures.find((f) => f.id === patchUi.edit);
+  if (!fx) return;
+  const names = $$('#ch-editor .ce-name').map((i) => i.value.trim() || `Ch ${Number(i.dataset.ch) + 1}`);
+  const ranges = {};
+  $$('#ch-editor .ce-ranges').forEach((t) => { const r = parseRanges(t.value); if (r.length) ranges[t.dataset.ch] = r; });
+  const targets = $('#ce-all') && $('#ce-all').checked ? sameTypeAs(fx) : [fx];
+  mutate(() => {
+    for (const f of targets) {
+      const renamed = names.join('|') !== fixtureChannels(f).join('|');
+      if (renamed && f.profile !== 'library') f.profile = 'custom';
+      if (renamed || f.profile === 'custom' || f.profile === 'library') f.channels = [...names];
+      f.ranges = JSON.parse(JSON.stringify(ranges));
+      if (!Object.keys(f.ranges).length) delete f.ranges;
+    }
+  }, { render: false });
+  toast(`Saved channels for ${targets.length} fixture${targets.length === 1 ? '' : 's'}`);
+  S.sceneCache.clear();
+  renderPatch();
+}
 let fixtureLib = null;
 async function loadFixtureLib() {
   if (fixtureLib) return fixtureLib;
   const mod = await import('./fixtures/library.json', { with: { type: 'json' } });
-  fixtureLib = mod.default.fixtures;
+  fixtureLib = [...userFixtures(), ...mod.default.fixtures];
+  // Fixtures patched before the library had value ranges: fill them in.
+  for (const fx of S.show.fixtures) {
+    if (fx.profile !== 'library' || fx.ranges || !fx.model) continue;
+    const f = fixtureLib.find((x) => x.k === fx.model.key);
+    const m = f && f.modes.find((x) => (x.s || x.n) === fx.model.mode && x.c.length === (fx.channels || []).length);
+    if (m && m.r && f.rt) fx.ranges = libRanges(f, m);
+  }
   return fixtureLib;
 }
+// Fixture files the person imported (OFL .json / QLC+ .qxf), kept on this computer.
+function userFixtures() {
+  try { const a = JSON.parse(localStorage.getItem('msp-user-fixtures') || '[]'); return Array.isArray(a) ? a : []; } catch { return []; }
+}
+async function importFixtureText(name, text) {
+  const f = importFixtureFile(name, text);
+  const mine = userFixtures().filter((x) => x.k !== f.k);
+  mine.unshift(f);
+  localStorage.setItem('msp-user-fixtures', JSON.stringify(mine));
+  await loadFixtureLib();
+  fixtureLib = [f, ...fixtureLib.filter((x) => x.k !== f.k)];
+  patchUi.profile = 'library'; patchUi.q = ''; patchUi.cat = ''; patchUi.key = f.k; patchUi.mode = 0;
+  return f;
+}
+const libRanges = (f, m) => Object.fromEntries(Object.entries(m.r).map(([i, id]) => [i, f.rt[id]]));
 
 async function renderLibResults() {
   const sel = $('#lib-results'); if (!sel) return;
@@ -2527,6 +2605,12 @@ function wireEvents() {
       const id = t.closest('.fx-card').dataset.fx; t.checked ? S.selectedFixtures.add(id) : S.selectedFixtures.delete(id);
       t.closest('.fx-card').classList.toggle('sel', t.checked);
     } else if (t.id === 'scene-color') { renderScenes(); }
+    else if (t.classList.contains('frange') && t.value !== '') {
+      const fx = S.show.fixtures.find((f) => f.id === t.closest('.fx-card').dataset.fx);
+      const r = channelRanges(fx, Number(t.dataset.ch))[Number(t.value)];
+      mutate(() => setSceneChannel(sc, fx, Number(t.dataset.ch), rangeValue(r)), { render: false });
+      S.sceneCache.clear(); renderSceneEditor();
+    }
     else if (t.type === 'range' || t.type === 'color') renderSceneEditor();
   });
   ed.addEventListener('click', (e) => {
@@ -2558,6 +2642,15 @@ function wireEvents() {
   pp.addEventListener('change', (e) => {
     const t = e.target;
     if (t.id === 'lib-cat') { patchUi.cat = t.value; renderLibResults(); return; }
+    if (t.id === 'lib-import-file') {
+      const file = t.files && t.files[0]; t.value = '';
+      if (!file) return;
+      file.text().then((text) => importFixtureText(file.name, text)).then((f) => {
+        renderPatch();
+        toast(`Imported ${f.m} ${f.n} (${f.modes.length} mode${f.modes.length === 1 ? '' : 's'}). It's selected below; pick the mode and click Add.`);
+      }).catch((err) => toast(`Couldn't import ${file.name}: ${err.message}`, 'error'));
+      return;
+    }
     if (t.id === 'lib-results') { patchUi.key = t.value; patchUi.mode = 0; renderLibDetail(); return; }
     if (t.id === 'lib-mode') { patchUi.mode = Number(t.value); renderLibDetail(); return; }
     if (t.id === 'fx-name' || t.id === 'fx-addr') { t.dataset.touched = '1'; return; }
@@ -2568,7 +2661,7 @@ function wireEvents() {
       if (t.value === 'library') { renderLibResults(); return; }
       const fp = t.value === 'custom' ? ($('#fx-custom').value.split(',').filter((s) => s.trim()).length || 1) : PROFILES[t.value].channels.length;
       $('#fx-addr').value = nextFreeAddress(S.show.fixtures, fp);
-      $('#fx-name').value = { dimmer: 'Dimmer', mover: 'Mover', custom: 'Fixture' }[t.value] || 'Par';
+      $('#fx-name').value = { dimmer: 'Dimmer', mover: 'Mover', custom: 'Fixture', czgor7: 'Czgor' }[t.value] || 'Par';
       return;
     }
     const tr = t.closest('tr[data-fx]'); if (!tr) return;
@@ -2595,6 +2688,7 @@ function wireEvents() {
             const fx = { id: uid('fx'), name: `${prefix} ${existing + i + 1}`, profile: 'library', universe: 1, address: addr, channels: [...pick.m.c],
               model: { manufacturer: pick.f.m, name: pick.f.n, mode: pick.m.s || pick.m.n, key: pick.f.k } };
             if (pick.m.d) fx.defaults = { ...pick.m.d };
+            if (pick.m.r && pick.f.rt) fx.ranges = libRanges(pick.f, pick.m);
             S.show.fixtures.push(fx);
             addr += pick.m.c.length;
           }
@@ -2621,6 +2715,15 @@ function wireEvents() {
       }, { render: false });
       renderPatch();
       toast(`Added ${count} fixture${count > 1 ? 's' : ''}`);
+    } else if (t.id === 'lib-import') { $('#lib-import-file').click();
+    } else if (t.dataset.act === 'edit-ch') {
+      patchUi.edit = t.closest('tr').dataset.fx; renderPatch();
+      $('#ch-editor')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } else if (t.id === 'ce-save') { saveChannelEditor();
+    } else if (t.id === 'ce-cancel') { patchUi.edit = null; renderPatch();
+    } else if (t.id === 'ce-addch') {
+      const tb = $('#ch-editor tbody'); const i = tb.children.length; const fx = S.show.fixtures.find((f) => f.id === patchUi.edit);
+      tb.insertAdjacentHTML('beforeend', `<tr><td>${i + 1}</td><td class="muted">${fx.address + i}</td><td><input class="ce-name" data-ch="${i}" value="Ch ${i + 1}" size="14" /></td><td><textarea class="ce-ranges" data-ch="${i}" rows="2" cols="44"></textarea></td></tr>`);
     } else if (t.dataset.act === 'del-fx') {
       const id = t.closest('tr').dataset.fx;
       mutate(() => {
@@ -2719,6 +2822,8 @@ function refreshFaderLabels(sc) {
       lab.textContent = inc ? vals[i] : '–';
       const r = $('input[type=range]', f);
       if (inc && Number(r.value) !== vals[i] && document.activeElement !== r) r.value = vals[i];
+      const sel = $('select.frange', f);
+      if (sel) { const fx = S.show.fixtures.find((x) => x.id === card.dataset.fx); const k = inc ? rangeAt(channelRanges(fx, i), vals[i]) : -1; sel.value = k < 0 ? '' : String(k); }
     });
   }
 }
@@ -3072,4 +3177,4 @@ function feedLtc(startSec, durSec) {
   if (!chase.reader) chase.reader = new LtcReader(onChaseFrame);
   chase.reader.push(renderLtc({ startFrames: Math.round(startSec * rateInfo(rate).real), durationSec: durSec, sampleRate: 48000, rate }));
 }
-window.__msp = { S, StageView, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
+window.__msp = { S, importFixtureText, renderPatch, StageView, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
