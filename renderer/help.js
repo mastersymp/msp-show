@@ -99,7 +99,8 @@ export const HELP_SECTIONS = [
     id: 'stage', title: 'Virtual stage',
     html: `
       <p><b>Stage</b> draws every fixture with the colour, intensity, strobe and pan/tilt it's receiving right now. That's the real DMX output, so you can program a whole show on a laptop with no rig. A small version sits under the cue inspector on the Show tab.</p>
-      <p>Drag fixtures to where they hang (hold ⇧ to snap). Click one to choose how it's drawn and to set its aim and beam width. You can also adjust the background, floor height and haze.</p>`,
+      <p>Drag fixtures to where they hang (hold ⇧ to snap). Click one to choose how it's drawn and to set its aim and beam width. You can also adjust the background, floor height and haze.</p>
+      <p><b>Light the set</b> (on by default) makes the backdrop and floor show the light your fixtures throw on them: pools on the floor, spill and bounce on the backdrop, and colours mixing where beams overlap (red and blue make magenta, just like the real thing). <i>Set</i> and <i>Floor</i> choose what colour they are under white light. <b>Backdrop image…</b> puts a photo of your stage, venue or drape behind the rig, and the lights fall on it. The image is saved inside the show file.</p>`,
   },
   {
     id: 'dmx', title: 'DMX setup',

@@ -2732,6 +2732,12 @@ function renderStage() {
   $('#stage-floor').value = Math.round(st.floor * 100);
   $('#stage-haze').value = Math.round(st.haze * 100);
   $('#stage-labels').checked = st.showLabels !== false;
+  $('#stage-real').checked = st.realistic !== false;
+  $('#stage-wall').value = st.wall || DEFAULT_STAGE.wall;
+  $('#stage-floortone').value = st.floorTone || DEFAULT_STAGE.floorTone;
+  $('#stage-wall').disabled = !!st.backdrop;
+  $('#stage-backdrop-clear').classList.toggle('hidden', !st.backdrop);
+  $('#stage-backdrop').textContent = st.backdrop ? 'Change image…' : 'Backdrop image…';
   renderStageProps();
 }
 
@@ -2749,6 +2755,24 @@ function renderStageProps() {
       <label>Beam width <input data-sp="beam" type="range" min="20" max="250" value="${Math.round((s.beam || 1) * 100)}" /></label>
     </div>
     <p class="muted small">Movers aim with their Pan and Tilt channels on top of this.</p>`;
+}
+
+// Backdrop photos are stored in the show file, so shrink them to a sensible size first.
+function loadBackdrop(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const sc = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * sc); c.height = Math.round(img.naturalHeight * sc);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('bad image')); };
+    img.src = url;
+  });
 }
 
 function wireStage() {
@@ -2776,10 +2800,18 @@ function wireStage() {
     if (e.target.id === 'stage-bg') st.background = e.target.value;
     if (e.target.id === 'stage-floor') st.floor = e.target.value / 100;
     if (e.target.id === 'stage-haze') st.haze = e.target.value / 100;
+    if (e.target.id === 'stage-wall') st.wall = e.target.value;
+    if (e.target.id === 'stage-floortone') st.floorTone = e.target.value;
     markDirty();
   });
   tb.addEventListener('change', (e) => {
     if (e.target.id === 'stage-labels') { S.show.stage.showLabels = e.target.checked; markDirty(); }
+    if (e.target.id === 'stage-real') { S.show.stage.realistic = e.target.checked; markDirty(); }
+    if (e.target.id === 'stage-backdrop-file') {
+      const f = e.target.files && e.target.files[0]; e.target.value = '';
+      if (f) loadBackdrop(f).then((url) => { mutate(() => { S.show.stage.backdrop = url; S.show.stage.realistic = true; }, { render: false }); renderStage(); })
+        .catch(() => toast("That image couldn't be opened", 'error'));
+    }
     if (e.target.id === 'stage-snap') { stageView.snap = e.target.checked; localStorage.setItem('msp-stage-snap', e.target.checked ? '1' : '0'); }
     if (e.target.id === 'stage-guides') { stageView.guides = e.target.checked; localStorage.setItem('msp-stage-guides', e.target.checked ? '1' : '0'); }
   });
@@ -2807,6 +2839,8 @@ function wireStage() {
   $('#stage-align-row').addEventListener('click', () => lineUp('row'));
   $('#stage-align-col').addEventListener('click', () => lineUp('col'));
   $('#stage-distribute').addEventListener('click', () => lineUp('space'));
+  $('#stage-backdrop').addEventListener('click', () => $('#stage-backdrop-file').click());
+  $('#stage-backdrop-clear').addEventListener('click', () => { mutate(() => { S.show.stage.backdrop = ''; }, { render: false }); renderStage(); });
   $('#stage-arrange').addEventListener('click', () => {
     mutate(() => { for (const f of S.show.fixtures) delete f.stage; defaultPlacement(S.show.fixtures); }, { render: false });
   });
@@ -3038,4 +3072,4 @@ function feedLtc(startSec, durSec) {
   if (!chase.reader) chase.reader = new LtcReader(onChaseFrame);
   chase.reader.push(renderLtc({ startFrames: Math.round(startSec * rateInfo(rate).real), durationSec: durSec, sampleRate: 48000, rate }));
 }
-window.__msp = { S, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
+window.__msp = { S, StageView, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
