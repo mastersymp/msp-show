@@ -46,6 +46,7 @@ export const HELP_SECTIONS = [
   {
     id: 'looks', title: 'Looks and fixtures',
     html: `
+      <p><b>Fixture library.</b> In <b>Patch</b>, the Type list starts with <b>From the fixture library</b>: search for your fixture by brand and model (around 640 real fixtures, from the Open Fixture Library), pick the <b>mode</b> that matches the DMX mode set on the fixture, then choose how many and the start address. Channels are named so colour pickers, effects, Blackout and the GM work straight away. Shutters that are closed at 0 are opened automatically, so the fixture isn't dark when a look doesn't set them. Not listed? Use a Generic type or Custom and type the channels.</p>
       <p><b>Patch</b> lists your fixtures and their DMX addresses on universe 1. The built-in types cover dimmers, RGB/RGBW pars and LED bars, RGBWA+UV, and a basic 8-channel moving head. For anything else, use <b>Custom</b> and list its channels in order, for example <code>Dimmer, Red, Green, Blue, Strobe</code>. Channel names matter: StageQ recognises Dimmer, Red, Green, Blue, White, Amber, UV, Strobe, Pan and Tilt.</p>
       <p>In <b>Scenes</b>, tick several fixtures and moving one fader moves the same channel on all of them. The colour dots and the Intensity slider also apply to every ticked fixture. Faders you touch become part of the look. Click a value to take that channel out of the look again.</p>`,
   },

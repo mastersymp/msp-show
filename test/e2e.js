@@ -281,6 +281,21 @@ app.whenReady().then(async () => {
     check('stage guide lines fixtures up', aligned);
     await js(`document.querySelector('#tabs button[data-tab="show"]').click()`);
     await sleep(200);
+    // ---- Fixture library
+    await js(`document.querySelector('#tabs button[data-tab="patch"]').click()`);
+    await sleep(600);
+    await js(`(() => { const q = document.querySelector('#lib-q'); q.value = 'chauvet slimpar'; q.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await sleep(600);
+    const libInfo = await js(`({ count: document.querySelector('#lib-count').textContent, first: document.querySelector('#lib-results').value })`);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/patch-library.png', img.toPNG()));
+    const nBefore = await js(`window.__msp.S.show.fixtures.length`);
+    await js(`(() => { document.querySelector('#fx-count').value = 2; document.querySelector('#fx-addr').value = 100; document.querySelector('#fx-add').click(); })()`);
+    await sleep(300);
+    const added = await js(`window.__msp.S.show.fixtures.slice(-1)[0]`);
+    check('fixture library search and add', libInfo.first && (await js(`window.__msp.S.show.fixtures.length`)) === nBefore + 2 && added.profile === 'library' && added.channels.length > 2,
+      `${libInfo.count} · ${added.model && added.model.name} ${added.channels && added.channels.join(',')}`);
+    await js(`window.__msp.mutate(() => { window.__msp.S.show.fixtures.splice(-2, 2); })`);
+    await js(`document.querySelector('#tabs button[data-tab="show"]').click()`);
     // ---- Show-day safety: panic blacks out, house lights override, backups
     await js(`window.__msp.S.show.cues[0] && window.__msp.fireCue(window.__msp.S.show.cues[0], 1.5)`);
     await sleep(400);

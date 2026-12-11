@@ -86,7 +86,6 @@ function hsv(h, s = 1, v = 1) {
   return [r * 255, g * 255, b * 255];
 }
 
-function idx(fx, re) { return fixtureChannels(fx).findIndex((n) => re.test(n)); }
 
 // Modify `look` with an effect `t` seconds after it starts. `amount` (0..1) blends it in/out.
 export function applyEffect(look, effect, t, amount, fixtures, bpm) {
@@ -99,7 +98,8 @@ export function applyEffect(look, effect, t, amount, fixtures, bpm) {
   const phase = (Math.max(0, t) / cycle) % 1;
   const depth = Math.max(0, Math.min(1, effect.depth ?? 1));
   const spread = Number(effect.spread ?? 1);
-  const set = (fx, ci, v) => { if (ci < 0) return; const addr = fx.address - 1 + ci; if (addr >= 0 && addr < 512) look[addr] += (v - look[addr]) * a; };
+  const set1 = (fx, ci, v) => { if (ci < 0) return; const addr = fx.address - 1 + ci; if (addr >= 0 && addr < 512) look[addr] += (v - look[addr]) * a; };
+  const set = (fx, re, v) => fixtureChannels(fx).forEach((n, ci) => { if (re.test(n)) set1(fx, ci, v); });
   const scale = (fx, k) => {
     for (const ci of masterChannels(fx)) {
       const addr = fx.address - 1 + ci;
@@ -107,9 +107,9 @@ export function applyEffect(look, effect, t, amount, fixtures, bpm) {
     }
   };
   const setColour = (fx, rgb) => {
-    set(fx, idx(fx, /^red$/i), rgb[0]); set(fx, idx(fx, /^green$/i), rgb[1]); set(fx, idx(fx, /^blue$/i), rgb[2]);
-    set(fx, idx(fx, /^white$/i), 0);
-    if (effect.dimmerFull !== false) set(fx, idx(fx, /^(dimmer|intensity)$/i), 255);
+    set(fx, /^red$/i, rgb[0]); set(fx, /^green$/i, rgb[1]); set(fx, /^blue$/i, rgb[2]);
+    set(fx, /^(white|warm ?white|cool ?white|amber|uv|lime)$/i, 0);
+    if (effect.dimmerFull !== false) set(fx, /^(dimmer|intensity)$/i, 255);
   };
   list.forEach((fx, i) => {
     const off = n > 1 ? (i / n) * spread : 0;
