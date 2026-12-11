@@ -10,7 +10,8 @@ Shutter...) from what the channel does, so colour pickers, effects, blackout and
 the grand master work on library fixtures. A shutter that is closed at 0 gets an
 "open" default so the fixture isn't dark when no look sets it. Channels whose
 DMX range does different things (0-10 off, 11-255 strobe...) carry those ranges
-with a short label each, for the look editor.
+with a short label each, for the look editor. Moving heads carry their pan / tilt
+range in degrees ('pt') and fixtures their beam angle ('ba') for the stage views.
 """
 import json, os, sys, re
 
@@ -99,6 +100,29 @@ def ranges_of(ch):
         out.append([lo, hi, cap_label(c)[:48]])
     return out
 
+def deg(v):
+    if isinstance(v, (int, float)): return float(v)
+    if isinstance(v, str) and v.endswith('deg'):
+        try: return float(v[:-3])
+        except ValueError: return None
+    return None
+
+# Pan / tilt range in degrees (from the Pan / Tilt capabilities) and beam angle (from the lens).
+def motion(d):
+    out = {}
+    for k, ch in d.get('availableChannels', {}).items():
+        for c in caps(ch):
+            t = c.get('type')
+            if t in ('Pan', 'Tilt') and t not in out:
+                a, b = deg(c.get('angleStart')), deg(c.get('angleEnd'))
+                if a is not None and b is not None and abs(b - a) >= 20: out[t] = round(abs(b - a))
+    lens = (d.get('physical') or {}).get('lens') or {}
+    mm = lens.get('degreesMinMax')
+    extra = {}
+    if 'Pan' in out or 'Tilt' in out: extra['pt'] = [out.get('Pan', 540), out.get('Tilt', 270)]
+    if mm and len(mm) == 2 and mm[1]: extra['ba'] = round((mm[0] + mm[1]) / 2, 1)
+    return extra
+
 def build(ofl):
     mans = json.load(open(os.path.join(ofl, 'fixtures', 'manufacturers.json')))
     out = []
@@ -146,7 +170,7 @@ def build(ofl):
                 # make repeated role names unique except colour/dimmer (pixel bars repeat those on purpose)
                 modes.append({'n': m.get('name', ''), 's': m.get('shortName', ''), 'c': names, **({'d': defaults} if defaults else {}), **({'r': ranges} if ranges else {})})
             if not modes: skipped += 1; continue
-            out.append({'m': mname, 'n': d['name'], 'k': f'{mkey}/{fn[:-5]}', 'cat': d.get('categories', []), 'modes': modes, **({'rt': rtable} if rtable else {})})
+            out.append({'m': mname, 'n': d['name'], 'k': f'{mkey}/{fn[:-5]}', 'cat': d.get('categories', []), 'modes': modes, **({'rt': rtable} if rtable else {}), **motion(d)})
     return out, skipped
 
 if __name__ == '__main__':

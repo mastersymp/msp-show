@@ -1,6 +1,7 @@
 // 2D virtual stage: draws every patched fixture with the colour and intensity
 // it is receiving in the live DMX frame, as a front view with beams falling to the floor.
 import { fixtureChannels, channelRanges } from './engine.js';
+import { readPanTilt, isMover, fixturePos, beamDir, beamHit, beamHalfAngle, stageSize, panTiltDegrees } from './aim.js';
 
 export const SHAPES = { par: 'Par / wash', spot: 'Spot (narrow)', bar: 'LED bar', mover: 'Moving head', blinder: 'Blinder / flood' };
 
@@ -43,12 +44,12 @@ export function fixtureLight(fx, frame) {
     const hz = 1 + (strobe / 255) * 19;
     if (Math.floor(performance.now() / (500 / hz)) % 2) intensity = 0;
   }
-  const pan = get(/^pan$/i), tilt = get(/^tilt$/i);
+  const { pan, tilt } = readPanTilt(fx, frame);
   return {
     rgb: [Math.min(255, r * norm), Math.min(255, g * norm), Math.min(255, b * norm)],
     intensity,
-    pan: pan === null ? null : pan / 255,
-    tilt: tilt === null ? null : tilt / 255,
+    pan,
+    tilt,
   };
 }
 
@@ -61,7 +62,7 @@ export function defaultPlacement(fixtures) {
 }
 
 function guessShape(fx) {
-  if (fx.profile === 'mover') return 'mover';
+  if (fx.profile === 'mover' || isMover(fx)) return 'mover';
   if (fx.profile === 'dimmer') return 'blinder';
   return 'par';
 }
@@ -70,22 +71,54 @@ export const STAGE_GRID = 40;   // grid cells across / down when snapping
 const GUIDE_PX = 6;
 
 export class StageView {
-  constructor(canvas, { editable = false, onSelect, onMove } = {}) {
+  constructor(canvas, { editable = false, onSelect, onMove, onAim } = {}) {
     this.canvas = canvas;
     this.editable = editable;
     this.onSelect = onSelect;
     this.onMove = onMove;
+    this.onAim = onAim;         // (fx, targetPointInMetres, 'start' | 'move' | 'end') — drag a mover to aim it
+    this.aimDrag = null;
+    this.markers = [];          // where each mover is pointing, in canvas px (for hit testing)
+    this.readout = null;        // fixture id whose pan / tilt is shown in degrees
     this.selectedId = null;
     this.selected = new Set();
     this.snap = false;
     this.guides = true;
     this.guideLines = null; // { x: [...], y: [...] } in 0..1 while dragging
     this.drag = null;
-    if (editable) {
+    if (editable || onAim) {
       canvas.addEventListener('mousedown', (e) => this.down(e));
       window.addEventListener('mousemove', (e) => this.move(e));
       window.addEventListener('mouseup', () => this.up());
+      canvas.addEventListener('mousemove', (e) => this.hover(e));
     }
+  }
+
+  // Mover (body or beam spot) under the pointer, for aiming.
+  hitMover(p) {
+    const W = this.canvas.clientWidth, H = this.canvas.clientHeight;
+    let best = null, bd = 1e9;
+    for (const m of this.markers) {
+      for (const [x, y, r] of [[m.ex, m.ey, 16], [m.x, m.y, 14]]) {
+        const d = Math.hypot(x - p.x * W, y - p.y * H);
+        if (d < r && d < bd) { best = m.fx; bd = d; }
+      }
+    }
+    return best;
+  }
+
+  // Canvas point -> stage point in metres: the floor below the floor line, the back wall above it.
+  toWorld(p) {
+    const st = this.stage || DEFAULT_STAGE, S = stageSize(st);
+    const fl = st.floor ?? 0.86;
+    const X = (p.x - 0.5) * S.w;
+    if (p.y > fl) return [X, 0, Math.max(0, (p.y - fl) / (1 - fl)) * S.d];
+    return [X, Math.max(0, (1 - p.y / fl)) * S.h, 0];
+  }
+
+  hover(e) {
+    if (this.drag || this.aimDrag || !this.onAim) return;
+    this.canvas.style.cursor = this.hitMover(this.pos(e)) ? 'crosshair' : '';
   }
 
   pos(e) { const r = this.canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }; }
@@ -110,6 +143,17 @@ export class StageView {
 
   down(e) {
     const p = this.pos(e);
+    if (this.onAim && e.button === 0) {
+      const m = this.hitMover(p);
+      if (m) {
+        e.preventDefault();
+        this.aimDrag = { fx: m };
+        this.readout = m.id;
+        this.onAim(m, this.toWorld(p), 'start');
+        return;
+      }
+    }
+    if (!this.editable) return;
     const fx = this.hit(p);
     if (!fx) { this.select([]); return; }
     if (e.shiftKey || e.metaKey || e.ctrlKey) {
@@ -128,6 +172,11 @@ export class StageView {
   }
 
   move(e) {
+    if (this.aimDrag) {
+      const p = this.pos(e);
+      this.onAim(this.aimDrag.fx, this.toWorld({ x: Math.max(0, Math.min(1, p.x)), y: Math.max(0, Math.min(1, p.y)) }), 'move');
+      return;
+    }
     if (!this.drag) return;
     const p = this.pos(e);
     const W = this.canvas.clientWidth || 1, H = this.canvas.clientHeight || 1;
@@ -161,6 +210,7 @@ export class StageView {
   }
 
   up() {
+    if (this.aimDrag) { const fx = this.aimDrag.fx; this.aimDrag = null; this.onAim(fx, null, 'end'); return; }
     if (this.drag && this.drag.moved) this.onMove && this.onMove(this.drag.starts);
     this.drag = null;
     this.guideLines = null;
@@ -168,6 +218,7 @@ export class StageView {
 
   draw(fixtures, frame, stage = DEFAULT_STAGE) {
     this.fixtures = fixtures;
+    this.stage = stage;
     const c = this.canvas;
     const dpr = window.devicePixelRatio || 1;
     const W = c.clientWidth, H = c.clientHeight;
@@ -188,17 +239,21 @@ export class StageView {
     const unit = Math.min(W, H);
     const realistic = stage.realistic !== false;
     const lights = [];
+    this.markers = [];
     for (const fx of fixtures) {
       if (!fx.stage) continue;
       const L = fixtureLight(fx, frame);
-      if (L.intensity <= 0.01) continue;
-      lights.push({ fx, L, ...beamGeometry(fx.stage, L, W, H, floorY) });
+      const mover = L.pan !== null || L.tilt !== null;
+      if (L.intensity <= 0.01 && !mover) continue;
+      const geo = { fx, L, ...beamGeometry(fx, L, W, H, floorY, stage) };
+      if (mover) this.markers.push(geo);
+      if (L.intensity > 0.01) lights.push(geo);
     }
     if (realistic) this.lightSet(g, lights, stage, W, H, floorY, unit);
 
     // beams (additive)
     g.globalCompositeOperation = 'lighter';
-    for (const { L, x, y, ex, ey, half, nx, ny } of lights) {
+    for (const { L, x, y, ex, ey, half, nx, ny, surface } of lights) {
       const col = (a) => `rgba(${L.rgb[0] | 0},${L.rgb[1] | 0},${L.rgb[2] | 0},${a})`;
       if (haze > 0) {
         const grad = g.createLinearGradient(x, y, ex, ey);
@@ -211,9 +266,9 @@ export class StageView {
         g.closePath(); g.fill();
       }
       // floor / wall pool
-      if (ey >= floorY - 2) {
-        const rx = Math.max(10, half * 1.1), ry = Math.max(4, rx * 0.22);
-        g.save(); g.translate(ex, floorY); g.scale(1, ry / rx);
+      if (surface !== 'air') {
+        const rx = Math.max(10, half * 1.1), ry = surface === 'wall' ? rx * 0.9 : Math.max(4, rx * 0.22);
+        g.save(); g.translate(ex, ey); g.scale(1, ry / rx);
         const pool = g.createRadialGradient(0, 0, 0, 0, 0, rx);
         pool.addColorStop(0, col((realistic ? 0.3 : 0.75) * L.intensity));
         pool.addColorStop(1, col(0));
@@ -255,6 +310,7 @@ export class StageView {
         g.fillText(fx.name, x, y - 13);
       }
     }
+    this.drawAimMarkers(g);
     g.textAlign = 'left';
     // snap grid + lining-up guides (editor only)
     if (this.editable && this.snap) {
@@ -280,17 +336,73 @@ export class StageView {
   }
 }
 
-// Where a fixture's beam goes, in canvas pixels.
-function beamGeometry(s, L, W, H, floorY) {
+// Where a fixture's beam goes, in canvas pixels. The 2D view is a front view: the back
+// wall above the floor line, and the floor (upstage at the line, downstage at the bottom) below it.
+function beamGeometry(fx, L, W, H, floorY, stage) {
+  const s = fx.stage, S = stageSize(stage);
   const x = s.x * W, y = s.y * H;
-  let angle = (s.angle || 0) * Math.PI / 180;
-  if (L.pan !== null) angle += (L.pan - 0.5) * Math.PI * 0.9;
-  const tiltScale = L.tilt !== null ? 0.4 + L.tilt * 0.6 : 1;
-  const spread = { spot: 0.06, mover: 0.08, par: 0.22, bar: 0.3, blinder: 0.5 }[s.shape || 'par'] * (s.beam || 1);
-  const len = Math.max(20, (floorY - y)) / Math.max(0.2, Math.cos(angle)) * tiltScale;
-  const ex = x + Math.sin(angle) * len, ey = y + Math.cos(angle) * len;
-  return { x, y, ex, ey, len, spread, half: len * Math.tan(spread), nx: Math.cos(angle), ny: -Math.sin(angle), shape: s.shape || 'par' };
+  const pos = fixturePos(fx, stage);
+  const mover = L.pan !== null || L.tilt !== null;
+  const dir = beamDir(fx, stage, mover ? { pan: L.pan, tilt: L.tilt } : null);
+  const hit = beamHit(pos, dir, stage);
+  const E = hit.point;
+  let ex = (E[0] / S.w + 0.5) * W, ey;
+  if (hit.surface === 'floor' || hit.surface === 'audience') ey = floorY + Math.min(1.08, E[2] / S.d) * (H - floorY);
+  else if (hit.surface === 'wall') ey = floorY * (1 - E[1] / S.h);
+  else { ex = x + ((E[0] - pos[0]) / S.w) * W; ey = y - ((E[1] - pos[1]) / S.h) * floorY + ((E[2] - pos[2]) / S.d) * (H - floorY); }
+  let dx = ex - x, dy = ey - y;
+  let len = Math.hypot(dx, dy);
+  if (len < 20) { // pointing (almost) straight at or away from the audience
+    const ux = len > 0.5 ? dx / len : 0, uy = len > 0.5 ? dy / len : 1;
+    len = 20; dx = ux * len; dy = uy * len;
+    if (hit.surface === 'air') { ex = x + dx; ey = y + dy; }
+  }
+  const ux = dx / len, uy = dy / len;
+  const spread = beamHalfAngle(fx);
+  return { x, y, ex, ey, len, spread, half: len * Math.tan(spread), nx: uy, ny: -ux, shape: s.shape || 'par', surface: hit.surface, dir, hit };
 }
+
+// Moving heads: a target ring where each one is pointing (even when it's dark) and a
+// short line showing which way the head faces. Drag either to aim it (in the previews).
+StageView.prototype.drawAimMarkers = function drawAimMarkers(g) {
+  g.save();
+  for (const m of this.markers) {
+    const { fx, L, x, y, ex, ey, surface } = m;
+    const on = L.intensity > 0.01;
+    const col = on ? `rgb(${L.rgb[0] | 0},${L.rgb[1] | 0},${L.rgb[2] | 0})` : 'rgba(210,215,225,0.75)';
+    const active = this.readout === fx.id || fx.id === this.selectedId || this.selected.has(fx.id);
+    if (!on) { // where it would land if it were on
+      g.strokeStyle = 'rgba(210,215,225,0.28)'; g.setLineDash([3, 4]); g.lineWidth = 1;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(ex, ey); g.stroke(); g.setLineDash([]);
+    }
+    // head direction
+    const ux = (ex - x) / (Math.hypot(ex - x, ey - y) || 1), uy = (ey - y) / (Math.hypot(ex - x, ey - y) || 1);
+    g.strokeStyle = '#ffffff'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + ux * 15, y + uy * 15); g.stroke();
+    // target ring + crosshair
+    if (surface !== 'air') {
+      const r = active ? 9 : 7;
+      const sy = surface === 'wall' ? 1 : 0.45;
+      g.strokeStyle = active ? '#d4a800' : col; g.lineWidth = active ? 2 : 1.5;
+      g.beginPath(); g.ellipse(ex, ey, r, r * sy, 0, 0, Math.PI * 2); g.stroke();
+      g.beginPath(); g.moveTo(ex - r - 4, ey); g.lineTo(ex + r + 4, ey); g.moveTo(ex, ey - r * sy - 4); g.lineTo(ex, ey + r * sy + 4); g.stroke();
+    } else {
+      g.fillStyle = active ? '#d4a800' : col;
+      g.beginPath(); g.arc(ex, ey, 3, 0, Math.PI * 2); g.fill();
+    }
+    if (active || this.aimDrag) {
+      const d = panTiltDegrees(fx, L);
+      const txt = `${fx.name}: pan ${d.pan ?? '–'}°, tilt ${d.tilt ?? '–'}°`;
+      g.font = '11px Figtree, system-ui, sans-serif'; g.textAlign = 'center';
+      const tw = g.measureText(txt).width + 10;
+      const W = this.canvas.clientWidth;
+      const tx = Math.max(tw / 2 + 2, Math.min(W - tw / 2 - 2, ex)), ty = Math.max(14, ey - 16);
+      g.fillStyle = 'rgba(0,0,0,0.7)'; g.fillRect(tx - tw / 2, ty - 11, tw, 15);
+      g.fillStyle = '#f2f2ee'; g.fillText(txt, tx, ty);
+    }
+  }
+  g.restore();
+};
 
 StageView.prototype.lightSet = function lightSet(g, lights, stage, W, H, floorY, unit) {
   // 1. Light map (quarter resolution: upscaling softens it like real spill).
@@ -306,7 +418,7 @@ StageView.prototype.lightSet = function lightSet(g, lights, stage, W, H, floorY,
   m.setTransform(q, 0, 0, q, 0, 0);
   m.globalCompositeOperation = 'lighter';
   m.filter = `blur(${Math.max(1, Math.round(unit * q * 0.012))}px)`; // spill has soft edges
-  for (const { L, x, y, ex, ey, half, nx, ny, len, shape } of lights) {
+  for (const { L, x, y, ex, ey, half, nx, ny, len, shape, surface } of lights) {
     const I = L.intensity;
     const col = (a) => `rgba(${L.rgb[0] | 0},${L.rgb[1] | 0},${L.rgb[2] | 0},${Math.max(0, Math.min(1, a))})`;
     const wide = shape === 'blinder' || shape === 'bar' || shape === 'par';
@@ -329,10 +441,16 @@ StageView.prototype.lightSet = function lightSet(g, lights, stage, W, H, floorY,
     const lg = m.createRadialGradient(x, y, 0, x, y, gr);
     lg.addColorStop(0, col(0.5 * I)); lg.addColorStop(1, col(0));
     m.fillStyle = lg; m.beginPath(); m.arc(x, y, gr, 0, Math.PI * 2); m.fill();
-    if (ey >= floorY - 4) {
+    if (surface === 'wall') {
+      const rx = Math.max(14, half * 1.35);
+      const spot = m.createRadialGradient(ex, ey, 0, ex, ey, rx);
+      spot.addColorStop(0, col(1.1 * I)); spot.addColorStop(1, col(0));
+      m.fillStyle = spot; m.beginPath(); m.arc(ex, ey, rx, 0, Math.PI * 2); m.fill();
+    }
+    if (surface === 'floor' || surface === 'audience') {
       // pool on the floor, and the bounce it throws up the backdrop
       const rx = Math.max(14, half * 1.35);
-      m.save(); m.translate(ex, floorY + 2); m.scale(1, Math.max(0.18, 0.3));
+      m.save(); m.translate(ex, ey + 2); m.scale(1, Math.max(0.18, 0.3));
       const pool = m.createRadialGradient(0, 0, 0, 0, 0, rx);
       pool.addColorStop(0, col(1.2 * I)); pool.addColorStop(0.6, col(0.6 * I)); pool.addColorStop(1, col(0));
       m.fillStyle = pool; m.beginPath(); m.arc(0, 0, rx, 0, Math.PI * 2); m.fill(); m.restore();

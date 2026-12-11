@@ -32,6 +32,8 @@ let last = null; let packets = 0;
 rx.on('message', (m) => { if (m.toString('ascii', 0, 7) === 'Art-Net') { last = m.slice(18); packets++; } });
 rx.bind(6454, '127.0.0.1');
 
+app.commandLine.appendSwitch('use-angle', 'swiftshader');
+app.commandLine.appendSwitch('enable-unsafe-swiftshader');
 require('../main.js');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
@@ -356,6 +358,91 @@ app.whenReady().then(async () => {
       const added = m.S.show.fixtures.slice(n0); return { name: f.n, n: added.length, chs: added[0] && added[0].channels.join(','), ranges: added[0] && JSON.stringify(added[0].ranges && added[0].ranges[4]) }; })()`);
     check('import a QLC+ fixture file and patch it with its value ranges', imp.name === '36W RGB Par' && imp.n > 0 && imp.chs === 'Dimmer,Red,Green,Blue,Strobe,Mode,Speed' && imp.ranges === '[[0,7,"No flash"],[8,255,"Strobe slow to fast"]]', JSON.stringify(imp));
     await js(`document.querySelector('#tabs button[data-tab="show"]').click()`);
+    // Moving heads: the position pad and dragging on the 2D preview write Pan / Tilt into the scene.
+    const pad = await js(`(async () => {
+      const m = window.__msp, S = m.S;
+      m.mutate(() => { S.show.scenes.push({ id: 'aim', name: 'Aim', color: '#ffffff', values: { fx3: { 2: 255, 3: 255, 4: 255, 5: 255 } } }); });
+      S.looksMode = 'scenes'; S.selectedSceneId = 'aim';
+      document.querySelector('#tabs button[data-tab="scenes"]').click();
+      m.renderSceneEditor();
+      await new Promise((r) => setTimeout(r, 200));
+      const el = document.querySelector('.pos-pad[data-fx="fx3"]');
+      const r = el.getBoundingClientRect();
+      const ev = (type, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: y, pointerId: 1, button: 0 }));
+      ev('pointerdown', r.left + r.width / 2, r.top + r.height / 2);
+      ev('pointermove', r.right - 1, r.top + 1);
+      ev('pointerup', r.right - 1, r.top + 1);
+      return m.scenePanTilt(S.show.scenes.find((x) => x.id === 'aim'), S.show.fixtures.find((f) => f.id === 'fx3'));
+    })()`);
+    check('mover position pad sets pan and tilt in the scene', pad.pan > 0.97 && pad.tilt > 0.97, JSON.stringify(pad));
+    const aim2d = await js(`(async () => {
+      const m = window.__msp, S = m.S;
+      const fx = S.show.fixtures.find((f) => f.id === 'fx3');
+      if (m.fxDual.mode !== '2d') m.fxDual.set('2d');
+      await new Promise((r) => setTimeout(r, 300));
+      const c = document.querySelector('#fx-stage');
+      const r = c.getBoundingClientRect();
+      const fl = S.show.stage.floor;
+      const mk = (type, x, y, t) => (t || window).dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: r.left + x * r.width, clientY: r.top + y * r.height, button: 0 }));
+      mk('mousedown', fx.stage.x, fx.stage.y, c);
+      mk('mousemove', 0.25, 0.95);
+      mk('mouseup', 0.25, 0.95);
+      const aim = await import('./aim.js');
+      const pt = m.scenePanTilt(S.show.scenes.find((x) => x.id === 'aim'), fx);
+      const size = aim.stageSize(S.show.stage);
+      const want = [(0.25 - 0.5) * size.w, 0, (0.95 - fl) / (1 - fl) * size.d];
+      const hit = aim.beamHit(aim.fixturePos(fx, S.show.stage), aim.beamDir(fx, S.show.stage, pt), S.show.stage);
+      return { want, got: hit.point.map((v) => Math.round(v * 100) / 100), err: Math.hypot(hit.point[0] - want[0], hit.point[1] - want[1], hit.point[2] - want[2]) };
+    })()`);
+    check('drag a mover on the 2D preview to aim it at the floor', aim2d.err < 0.25, JSON.stringify(aim2d));
+    // 3D view: renders the rig, and dragging a mover's target ring aims it.
+    const aim3d = await js(`(async () => {
+      const m = window.__msp, S = m.S;
+      document.querySelector('#fx-stage-wrap .view-toggle button[data-m="3d"]').click();
+      await new Promise((r) => setTimeout(r, 600));
+      const v3 = m.fxDual.v3;
+      if (!v3 || v3.failed) return { failed: true, mode: m.fxDual.mode };
+      const it = v3.items.get('fx3');
+      const c = document.querySelector('#fx-stage-3d');
+      const r = c.getBoundingClientRect();
+      const scr = (p) => { const v = p.clone().project(v3.camera); return [r.left + (v.x * 0.5 + 0.5) * r.width, r.top + (-v.y * 0.5 + 0.5) * r.height]; };
+      const a = scr(it.ring.position);
+      const b = scr(it.ring.position.clone().set(-2, 0, 5));
+      c.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: a[0], clientY: a[1], button: 0 }));
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: b[0], clientY: b[1], button: 0 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: b[0], clientY: b[1], button: 0 }));
+      await new Promise((r) => setTimeout(r, 200));
+      const fx = S.show.fixtures.find((f) => f.id === 'fx3');
+      const aim = await import('./aim.js');
+      const pt = m.scenePanTilt(S.show.scenes.find((x) => x.id === 'aim'), fx);
+      const hit = aim.beamHit(aim.fixturePos(fx, S.show.stage), aim.beamDir(fx, S.show.stage, pt), S.show.stage);
+      const out = { items: v3.items.size, fixtures: S.show.fixtures.length, got: hit.point.map((v) => Math.round(v * 100) / 100), err: Math.hypot(hit.point[0] + 2, hit.point[1], hit.point[2] - 5) };
+      document.querySelector('#fx-stage-wrap .view-toggle button[data-m="2d"]').click();
+      return out;
+    })()`);
+    check('3D view draws the rig and dragging a mover target aims it', !aim3d.failed && aim3d.items === aim3d.fixtures && aim3d.err < 0.3, JSON.stringify(aim3d));
+    // Live page: drag a mover to aim it by hand; it goes out on DMX and Release all hands it back.
+    const live = await js(`(async () => {
+      const m = window.__msp, S = m.S;
+      document.querySelector('#tabs button[data-tab="live"]').click();
+      if (m.liveDual.mode !== '2d') m.liveDual.set('2d');
+      await new Promise((r) => setTimeout(r, 300));
+      const fx = S.show.fixtures.find((f) => f.id === 'fx3');
+      const c = document.querySelector('#live-stage');
+      const r = c.getBoundingClientRect();
+      const mk = (type, x, y, t) => (t || window).dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: r.left + x * r.width, clientY: r.top + y * r.height, button: 0 }));
+      mk('mousedown', fx.stage.x, fx.stage.y, c);
+      mk('mousemove', 0.8, 0.93);
+      mk('mouseup', 0.8, 0.93);
+      const pos = S.livePos && S.livePos.get('fx3');
+      return pos ? { pan: Math.round(pos.pan * 255), tilt: Math.round(pos.tilt * 255) } : null;
+    })()`);
+    await sleep(300);
+    const outPan = last ? [last[19], last[20]] : null;
+    await js(`window.__msp.releaseAllLive()`);
+    await sleep(300);
+    const after = await js(`window.__msp.S.livePos ? window.__msp.S.livePos.size : 0`);
+    check('aim a mover by hand on the Live page, then Release all', live && outPan && Math.abs(outPan[0] - live.pan) <= 1 && Math.abs(outPan[1] - live.tilt) <= 1 && after === 0, JSON.stringify({ live, outPan, after }));
     // MIDI: a mapped note toggles blackout; MSC GO with a cue number fires that cue; MSC STOP pauses.
     const bo0 = await js(`window.__msp.S.blackout`);
     await js(`(() => { const m = window.__msp; m.mutate(() => { m.midiMap().map['note:1:60'] = 'blackout'; }); m.handleMidi([0x90, 60, 100]); m.handleMidi([0x80, 60, 0]); })()`);
