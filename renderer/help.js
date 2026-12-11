@@ -6,7 +6,7 @@ export const HELP_SECTIONS = [
       <p>MSP StageQ plays your songs like a cue list and runs your lights from each song's playhead, so the lighting always matches where the song is. Five steps get you from nothing to a running show:</p>
       <ol>
         <li><b>Patch your lights.</b> In <b>Patch</b>, choose a fixture type, how many, and the start address. Then click <b>Add</b>.</li>
-        <li><b>Make some looks.</b> In <b>Scenes &amp; FX</b>, click <b>+ New</b>, tick some fixtures, and pick a colour or move the faders. Turn on <b>Live on stage</b> to see the look on the rig while you build it.</li>
+        <li><b>Make some looks.</b> In <b>Scenes &amp; FX</b>, click <b>+ New</b>, tick some fixtures, and pick a colour or move the faders. The stage preview on the right shows the look as you build it. Tick <b>Send to rig</b> to see it on the real lights.</li>
         <li><b>Add songs.</b> In <b>Show</b>, click <b>+ Audio</b>, or drag audio files onto the cue list.</li>
         <li><b>Light each song.</b> Select a song, pick a look under <b>Look</b> above the waveform, and double-click the waveform where it should change. Or press <b>GO</b>, arm <b>● Rec</b>, and tap 1-9 in time with the music.</li>
         <li><b>Connect your DMX.</b> In <b>Settings → DMX output</b>, choose your interface and click <b>Connect</b>. The dot in the top-right turns green.</li>
@@ -36,7 +36,7 @@ export const HELP_SECTIONS = [
         <li><b>Move a marker:</b> drag it, or select it and press ← → to nudge by 0.1 s (hold ⇧ for 1 s). You can also type an exact time in the list below.</li>
         <li><b>Delete:</b> right-click a marker, or select it and press ⌫.</li>
         <li><b>Zoom:</b> ⌘-scroll (Ctrl-scroll on Windows) or the − + buttons. Plain scroll moves along the song.</li>
-        <li><b>Programming without playing:</b> click to set the yellow cursor, then tick <b>Live preview</b> to see the look at that point on stage. <b>▶ From cursor</b> plays from there.</li>
+        <li><b>Programming without playing:</b> with the song stopped, click to set the blue dashed cursor, then tick <b>Live preview</b> to see the look at that point on the rig and the virtual stage. <b>▶ From cursor</b> plays from there. While a song is playing or paused, the lights always follow the song, and clicking the waveform jumps the song to that point (Live preview does nothing then).</li>
       </ul>
       <p>A look only changes the channels it contains. Anything it doesn't touch keeps its previous level, so you can layer a "movers only" look over a colour wash.</p>`,
   },
@@ -54,7 +54,7 @@ export const HELP_SECTIONS = [
         <li>A <b>chase</b> steps through scenes in time. Set the speed in BPM and how many beats each step lasts. Choose <i>Loop</i>, <i>Bounce</i> or <i>Random</i>, and add a crossfade so steps blend into each other.</li>
         <li>An <b>effect</b> is a built-in movement: <i>Strobe</i>, <i>Pulse</i> and <i>Sweep</i> work on intensity over whatever look is on stage. <i>Colour fade</i> and <i>Rainbow</i> take over the colour. Tick the fixtures it should run on (none ticked means all). <i>Spread</i> offsets the fixtures so the effect ripples across the rig.</li>
         <li>Tick <b>Follow tap tempo</b> to lock a chase or effect to the tempo you tap on the Live page.</li>
-        <li>Turn on <b>Live on stage</b> to watch it on the rig while you edit.</li>
+        <li>The <b>Stage preview</b> on the right shows it as you edit. Tick <b>Send to rig</b> to watch it on the real lights too.</li>
       </ul>
       <p>To put one on a song, pick it under <b>Look</b> above the waveform and double-click the waveform. Chases and effects show as blocks on the top row of the lane. Drag a block to move it, drag its right edge to make it longer or shorter, and set its fade in the list below. It fades in and out by that time and plays over the song's looks.</p>`,
   },
@@ -66,10 +66,23 @@ export const HELP_SECTIONS = [
         <li>Click a button to fire it. <i>Toggle</i> buttons stay on until you click again. <i>Flash</i> buttons stay on only while you hold them.</li>
         <li>The latest button wins where two use the same channels. Releasing a button hands those channels back to the timeline or last cue.</li>
         <li><b>Release all</b> (X) clears every live button. <b>Live master</b> scales all live buttons together.</li>
+        <li>The <b>Stage</b> view on the right shows the live output on your virtual stage as you fire buttons. Click <b>Bigger</b> to enlarge it, or double-click it to open the Stage tab.</li>
         <li><b>TAP</b> (T) a few times in time with the music to set the BPM. The dot flashes on the beat.</li>
       </ul>
       <p>Tick <b>Edit buttons</b> to add buttons, choose what each one fires, set its label, colour, fade and mode, and drag to reorder them. Buttons with the same <b>Group</b> name replace each other, like radio buttons.</p>
       <p><b>Keys and foot pedals.</b> In edit mode, click <b>Set</b> next to <i>Key or foot pedal</i> and press the key or pedal. Most USB foot pedals type a normal key such as Page Down. On the Live page a button key wins over the normal shortcut. On other pages it only fires if the key isn't already a shortcut.</p>`,
+  },
+  {
+    id: 'sandbox', title: 'Sandbox: try before you keep',
+    html: `
+      <p>In <b>Scenes &amp; FX</b>, the <b>Stage preview</b> on the right always shows the scene, chase or effect you've selected, without touching the real lights. Tick <b>Send to rig</b> to see it on the rig too.</p>
+      <p>Click <b>Try in sandbox</b> (under the preview, or press S) to experiment safely. A purple bar shows you're in the sandbox.</p>
+      <ul>
+        <li>The real lights <b>hold the look they had</b> when you went in. The virtual stage shows everything you try: new scenes, chases, effects, Live buttons, timeline edits.</li>
+        <li>Tick <b>Send to rig</b> to see it on the real lights too.</li>
+        <li><b>Keep changes</b> leaves the sandbox and keeps your edits (then save as usual). <b>Throw away</b> puts the show back exactly as it was.</li>
+        <li>Saving is blocked while you're in the sandbox, so trial edits never end up in your show file by accident.</li>
+      </ul>`,
   },
   {
     id: 'snap', title: 'Snap to grid and lining up',

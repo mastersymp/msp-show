@@ -20,6 +20,7 @@ export const ACTIONS = [
   { id: 'nudgeRightBig', group: 'Timeline', label: 'Nudge marker 1 s later', keys: ['Shift+ArrowRight'] },
   { id: 'undo', group: 'Editing', label: 'Undo', keys: ['Mod+KeyZ'] },
   { id: 'redo', group: 'Editing', label: 'Redo', keys: ['Mod+Shift+KeyZ'] },
+  { id: 'sandbox', group: 'Live', label: 'Sandbox on / off', keys: ['KeyS'] },
   { id: 'tapTempo', group: 'Live', label: 'Tap tempo', keys: ['KeyT'] },
   { id: 'releaseLive', group: 'Live', label: 'Release all live buttons', keys: ['KeyX'] },
   { id: 'tabShow', group: 'Navigation', label: 'Go to Show', keys: ['Mod+Digit1'] },

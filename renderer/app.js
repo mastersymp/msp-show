@@ -91,6 +91,8 @@ let audio;
 let timeline;
 let stageView;
 let miniStage;
+let liveStage;
+let fxStage;
 let stageSelected = null;
 
 // ---------------------------------------------------------------- helpers
@@ -176,6 +178,7 @@ function markDirty() {
   updateTitle();
   clearTimeout(markDirty._t);
   markDirty._t = setTimeout(() => {
+    if (S.sandbox) return; // trial changes aren't autosaved
     try { localStorage.setItem('msp-autosave', JSON.stringify({ show: S.show, filePath: S.filePath })); } catch { /* */ }
   }, 500);
 }
@@ -449,12 +452,17 @@ function computeLook() {
   }
   // Live buttons on top, in the order they were fired (latest wins).
   applyLiveLayers(out, ctx);
-  // Scene/chase/effect editor "Live on stage" overlays what's being edited.
-  if (S.sceneLive && $('#tab-scenes').classList.contains('active')) {
+  // Scenes & FX: the stage view there always previews what's being edited;
+  // the rig only gets it when "Send to rig" is ticked.
+  S.previewFrame = null;
+  if ($('#tab-scenes').classList.contains('active')) {
+    const pv = Float32Array.from(out);
     const now = performance.now() / 1000;
-    if (S.looksMode === 'scenes' && S.selectedSceneId) applyTarget(out, targetFor(S.selectedSceneId, ctx.scenesById, S.show.fixtures), 1);
-    else if (S.looksMode === 'chases' && S.selectedChaseId) { const ch = ctx.chasesById.get(S.selectedChaseId); if (ch) applyChase(out, ch, now - S.editorStart, 1, ctx.scenesById, S.show.fixtures, ctx.bpm); }
-    else if (S.looksMode === 'effects' && S.selectedEffectId) { const ef = ctx.effectsById.get(S.selectedEffectId); if (ef) applyEffect(out, ef, now - S.editorStart, 1, S.show.fixtures, ctx.bpm); }
+    if (S.looksMode === 'scenes' && S.selectedSceneId) applyTarget(pv, targetFor(S.selectedSceneId, ctx.scenesById, S.show.fixtures), 1);
+    else if (S.looksMode === 'chases' && S.selectedChaseId) { const ch = ctx.chasesById.get(S.selectedChaseId); if (ch) applyChase(pv, ch, now - S.editorStart, 1, ctx.scenesById, S.show.fixtures, ctx.bpm); }
+    else if (S.looksMode === 'effects' && S.selectedEffectId) { const ef = ctx.effectsById.get(S.selectedEffectId); if (ef) applyEffect(pv, ef, now - S.editorStart, 1, S.show.fixtures, ctx.bpm); }
+    S.previewFrame = finalizeFrame(pv, S.show.fixtures, S.master, S.blackout);
+    if (S.sceneLive) return S.previewFrame;
   }
   return finalizeFrame(out, S.show.fixtures, S.master, S.blackout);
 }
@@ -554,10 +562,59 @@ function lightingTick() {
   for (let i = 0; i < 512; i++) if (frame[i] !== S.lastFrame[i]) { changed = true; break; }
   const now = performance.now();
   if (changed || now - lastSent > 500) {
-    window.msp.sendDmxFrame(frame);
-    S.lastFrame = frame;
+    // In the sandbox the rig holds the look it had when you went in (unless "Send to rig").
+    const out = S.sandbox && !S.sandbox.toRig ? S.sandbox.held : frame;
+    window.msp.sendDmxFrame(out);
+    S.lastFrame = frame; // the virtual stage always shows what you're trying
     lastSent = now;
   }
+}
+
+// ---------------------------------------------------------------- sandbox
+
+function enterSandbox() {
+  if (S.sandbox) return;
+  S.sandbox = { snapshot: snapshot(), held: Uint8Array.from(S.lastFrame), toRig: false, dirty: S.dirty, undoLen: S.undo.length };
+  $('#sandbox-rig').checked = false;
+  updateSandboxUi();
+  toast('Sandbox on: the rig is held, and nothing is kept unless you choose Keep changes');
+}
+
+function leaveSandbox(keep) {
+  const sb = S.sandbox;
+  if (!sb) return;
+  S.sandbox = null;
+  if (!keep) {
+    releaseAllLive();
+    S.layers.clear();
+    S.show = JSON.parse(sb.snapshot);
+    S.undo.length = Math.min(S.undo.length, sb.undoLen);
+    S.redo = [];
+    S.sceneCache.clear();
+    S.sceneLive = false;
+    S.dirty = sb.dirty; updateTitle();
+    try { localStorage.setItem('msp-autosave', JSON.stringify({ show: S.show, filePath: S.filePath })); } catch { /* */ }
+    renderAll();
+    if ($('#tab-scenes').classList.contains('active')) renderScenes();
+    if ($('#tab-stage').classList.contains('active')) renderStage();
+    toast('Sandbox changes thrown away');
+  } else {
+    toast(S.dirty ? 'Sandbox changes kept (save the show to store them)' : 'Sandbox off');
+  }
+  updateSandboxUi();
+}
+
+function updateSandboxUi() {
+  const on = !!S.sandbox;
+  document.body.classList.toggle('sandbox', on);
+  $('#sandbox-bar').classList.toggle('hidden', !on);
+  $('#sandbox-btn').classList.toggle('on', on);
+  $('#sandbox-btn').classList.toggle('hidden', !on);
+  $('#fx-sandbox').classList.toggle('on', on);
+  $('#fx-sandbox').textContent = on ? 'Sandbox on: Keep or Throw away above' : 'Try in sandbox';
+  if (on) $('#sandbox-msg').textContent = S.sandbox.toRig
+    ? 'Try anything. The real lights follow what you do, but nothing is kept unless you choose Keep changes.'
+    : 'Try anything. The rig is holding its last look, and only the virtual stage shows your changes.';
 }
 
 // ---------------------------------------------------------------- UI: cue list
@@ -836,7 +893,7 @@ function renderScenes() {
 
 // ---------------------------------------------------------------- UI: chases & effects
 
-const liveToggle = () => `<label class="live ${S.sceneLive ? 'on' : ''}"><input type="checkbox" id="scene-live" ${S.sceneLive ? 'checked' : ''}/> Live on stage</label>`;
+const liveToggle = () => `<label class="live ${S.sceneLive ? 'on' : ''}" title="Also send this to the real lights (the stage view on the right always shows it)"><input type="checkbox" id="scene-live" ${S.sceneLive ? 'checked' : ''}/> Send to rig</label>`;
 
 function renderChaseList() {
   $('#scene-list').innerHTML = (S.show.chases || []).map((c) => `<li data-id="${c.id}" class="${c.id === S.selectedChaseId ? 'sel' : ''}">
@@ -1031,7 +1088,7 @@ function renderSceneEditor() {
     <div class="scene-head">
       <input id="scene-name" value="${esc(sc.name)}" class="cname" />
       <input id="scene-color" type="color" value="${sc.color}" title="Look colour on the timeline" />
-      <label class="live ${S.sceneLive ? 'on' : ''}"><input type="checkbox" id="scene-live" ${S.sceneLive ? 'checked' : ''}/> Live on stage</label>
+      <label class="live ${S.sceneLive ? 'on' : ''}" title="Also send this to the real lights (the stage view on the right always shows it)"><input type="checkbox" id="scene-live" ${S.sceneLive ? 'checked' : ''}/> Send to rig</label>
       <button id="scene-clear">Clear look</button>
     </div>
     <div class="scene-tools">
@@ -1492,6 +1549,12 @@ function uiLoop() {
   }
   $('#pause-btn').textContent = runs.length && runs.every((r) => r.paused) ? 'Resume' : 'Pause';
   $('#tl-record').classList.toggle('armed', S.record);
+  // Live preview only applies while nothing plays; say so instead of looking broken.
+  // A paused song still owns the lights: clicking moves its position and the lights follow it.
+  const songLoaded = runs.length > 0;
+  $('#tl-preview-wrap').classList.toggle('dim', songLoaded);
+  $('#tl-following').classList.toggle('hidden', !songLoaded);
+  if (songLoaded) $('#tl-following').textContent = runs.every((r) => r.paused) ? 'Paused: lights follow the song position' : 'Playing: lights follow the song';
   renderCueListStatus();
   updateMonitor();
   updateLiveUi();
@@ -1499,6 +1562,8 @@ function uiLoop() {
   if (S.show.fixtures.some((f) => !f.stage)) { if (S.show.fixtures.some((f) => f.stage)) defaultPlacementAppend(); else defaultPlacement(S.show.fixtures); }
   if ($('#tab-stage').classList.contains('active')) stageView.draw(S.show.fixtures, S.lastFrame, stg);
   else if ($('#tab-show').classList.contains('active')) miniStage.draw(S.show.fixtures, S.lastFrame, stg);
+  else if ($('#tab-live').classList.contains('active')) liveStage.draw(S.show.fixtures, S.lastFrame, stg);
+  else if ($('#tab-scenes').classList.contains('active')) fxStage.draw(S.show.fixtures, S.previewFrame || S.lastFrame, stg);
   requestAnimationFrame(uiLoop);
 }
 
@@ -1518,6 +1583,7 @@ function loadShowData(data, filePath) {
   S.selectedEffectId = S.show.effects[0]?.id || null;
   S.selectedButtonId = null;
   S.layers.clear();
+  if (S.sandbox) { S.sandbox = null; updateSandboxUi(); }
   S.missing.clear();
   S.sceneCache.clear();
   audio.applySettings(S.show.settings.audio);
@@ -1526,6 +1592,7 @@ function loadShowData(data, filePath) {
 }
 
 async function saveShow(saveAs) {
+  if (S.sandbox) { toast('You are in the sandbox. Choose Keep changes or Throw away first, then save.', 'error'); return false; }
   const p = await window.msp.saveShow(S.filePath, S.show, saveAs);
   if (!p) return false;
   S.filePath = p; S.dirty = false;
@@ -1585,6 +1652,7 @@ function runAction(id, e) {
     case 'tabShow': showTab('show'); return true;
     case 'tabLive': showTab('live'); return true;
     case 'tapTempo': tap(); return true;
+    case 'sandbox': S.sandbox ? leaveSandbox(true) : enterSandbox(); return true;
     case 'releaseLive': releaseAllLive(); return true;
     case 'tabScenes': showTab('scenes'); return true;
     case 'tabStage': showTab('stage'); return true;
@@ -1745,6 +1813,11 @@ function wireEvents() {
   window.msp.onMenu(onMenu);
 
   $('#help-btn').addEventListener('click', () => openHelp());
+  $('#fx-sandbox').addEventListener('click', () => (S.sandbox ? leaveSandbox(true) : enterSandbox()));
+  $('#sandbox-btn').addEventListener('click', () => (S.sandbox ? leaveSandbox(true) : enterSandbox()));
+  $('#sandbox-keep').addEventListener('click', () => leaveSandbox(true));
+  $('#sandbox-discard').addEventListener('click', () => leaveSandbox(false));
+  $('#sandbox-rig').addEventListener('change', (e) => { if (S.sandbox) { S.sandbox.toRig = e.target.checked; if (!e.target.checked) S.sandbox.held = Uint8Array.from(S.lastFrame); updateSandboxUi(); } });
   $('#help-close').addEventListener('click', closeHelp);
   $('#help').addEventListener('click', (e) => {
     if (e.target.id === 'help') closeHelp();
@@ -2157,6 +2230,13 @@ function wireStage() {
     },
   });
   miniStage = new StageView($('#mini-stage'));
+  liveStage = new StageView($('#live-stage'));
+  fxStage = new StageView($('#fx-stage'));
+  $('#fx-stage').addEventListener('dblclick', () => $('#tabs button[data-tab="stage"]').click());
+  $('#live-stage').addEventListener('dblclick', () => $('#tabs button[data-tab="stage"]').click());
+  const setLiveBig = (big) => { $('#live-right').classList.toggle('big', big); $('#live-stage-size').textContent = big ? 'Smaller' : 'Bigger'; localStorage.setItem('msp-live-stage-big', big ? '1' : '0'); };
+  setLiveBig(localStorage.getItem('msp-live-stage-big') === '1');
+  $('#live-stage-size').addEventListener('click', () => setLiveBig(!$('#live-right').classList.contains('big')));
   $('#mini-stage').addEventListener('dblclick', () => $('#tabs button[data-tab="stage"]').click());
   const tb = $('#stage-panel .toolbar');
   tb.addEventListener('input', (e) => {
@@ -2249,4 +2329,4 @@ async function boot() {
 boot();
 
 // Debug/test hook (used by the automated end-to-end test).
-window.__msp = { S, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
+window.__msp = { S, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };

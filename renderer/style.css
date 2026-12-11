@@ -222,7 +222,13 @@ table.keys td.kl { color: var(--text); font-family: Figtree, sans-serif; width: 
 
 /* live page */
 #live-panel { flex: 1; min-width: 0; }
-#live-side { width: 300px; flex: none; padding: 12px; overflow: auto; gap: 10px; }
+#live-right { width: 400px; flex: none; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+#live-right.big { width: 58%; }
+#live-stage-panel { flex: none; height: 300px; display: flex; flex-direction: column; overflow: hidden; }
+#live-right.big #live-stage-panel { height: 62%; }
+.lsp-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+#live-stage { flex: 1; width: 100%; min-height: 0; display: block; }
+#live-side { flex: 1; min-height: 0; padding: 12px; overflow: auto; gap: 10px; }
 #live-side.hidden-side { display: none; }
 #live-grid { flex: 1; overflow: auto; padding: 14px; display: grid; gap: 12px; align-content: start; }
 .lbtn { position: relative; aspect-ratio: 1.35; border-radius: 12px; border: 2px solid var(--line); background: var(--panel2); color: var(--text);
@@ -257,3 +263,20 @@ button.tap.hit { background: var(--gold); color: #151510; }
 .kbd.capturing { background: var(--gold); color: #151510; }
 #live-side .grid.col label { align-items: flex-start; text-align: left; }
 #live-side .grid.col label > span { display: flex; align-items: center; gap: 6px; }
+
+/* sandbox */
+.sandbox-btn { margin-right: 10px; border: 1px dashed var(--line); }
+.sandbox-btn.on { background: #6a3fb5; border: 1px solid #6a3fb5; color: #fff; }
+#sandbox-bar { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: color-mix(in srgb, #6a3fb5 22%, var(--bg)); border-bottom: 2px solid #6a3fb5; font-size: 13px; }
+#sandbox-bar.hidden { display: none; }
+#sandbox-bar b { letter-spacing: 2px; color: light-dark(#4b2a86, #c9b2ff); }
+body.sandbox main { box-shadow: inset 0 0 0 2px #6a3fb5; }
+#fx-right { width: 380px; flex: none; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+#fx-stage-panel { flex: 1; min-height: 200px; max-height: 420px; display: flex; flex-direction: column; overflow: hidden; }
+#fx-stage { flex: 1; width: 100%; min-height: 0; display: block; }
+#fx-sandbox-panel { padding: 12px; gap: 6px; }
+#fx-sandbox { margin: 0; align-self: flex-start; }
+.sandbox-btn.hidden { display: none; }
+@media (max-width: 1250px) { #fx-right { width: 300px; } }
+#tl-preview-wrap.dim { opacity: .45; }
+#tl-following.hidden { display: none; }

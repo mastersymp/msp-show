@@ -151,6 +151,8 @@ app.whenReady().then(async () => {
     await sleep(250);
     check('live button key fires a scene over the base', last && last[2] === 255 && last[1] === 0, `${JSON.stringify(before)} -> ${JSON.stringify(px())}`);
     await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/live.png', img.toPNG()));
+    const lit = await js(`(() => { const c = document.querySelector('#live-stage'); const g = c.getContext('2d'); const d = g.getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 1; i < d.length; i += 4) if (d[i] > 150 && d[i - 1] < 120) n++; return n; })()`);
+    check('Live page stage shows the green look', lit > 50, `green px=${lit}`);
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Q' });
     win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Q' });
     await sleep(250);
@@ -175,6 +177,19 @@ app.whenReady().then(async () => {
     await sleep(300);
     await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/live-edit.png', img.toPNG()));
     await js(`document.querySelector('#live-edit').click(); window.__msp.releaseAllLive();`);
+    // sandbox: rig holds, stage changes, throw away restores
+    await js(`window.__msp.releaseAllLive()`);
+    await sleep(800);
+    await js(`window.__msp.enterSandbox(); window.__msp.mutate(() => { window.__msp.S.show.scenes.find((s) => s.id === 'green').name = 'Trial'; }); window.__msp.pressLive('b1')`);
+    await sleep(400);
+    const stageFrame = await js(`[...window.__msp.S.lastFrame.slice(0, 4)]`);
+    const held = await js(`[...window.__msp.S.sandbox.held.slice(0, 4)]`);
+    check('sandbox holds the rig but shows the change on stage', JSON.stringify(px()) === JSON.stringify(held) && stageFrame[2] === 255 && held[2] !== 255, `rig ${JSON.stringify(px())} stage ${JSON.stringify(stageFrame)}`);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/sandbox.png', img.toPNG()));
+    await js(`document.querySelector('#sandbox-discard').click()`);
+    await sleep(300);
+    const restored = await js(`window.__msp.S.show.scenes.find((s) => s.id === 'green').name`);
+    check('throw away restores the show', restored === 'Green' && !(await js(`!!window.__msp.S.sandbox`)), restored);
     // editors
     await js(`document.querySelector('#tabs button[data-tab="scenes"]').click()`);
     await sleep(200);
@@ -185,6 +200,14 @@ app.whenReady().then(async () => {
     await sleep(300);
     await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/effects.png', img.toPNG()));
     await js(`document.querySelector('#looks-mode button[data-mode="scenes"]').click()`);
+    await js(`(() => { const S = window.__msp.S; S.sceneLive = false; S.selectedSceneId = 'green'; document.querySelector('#scene-list li[data-id="green"]').click(); })()`);
+    await sleep(400);
+    const pv = await js(`[...(window.__msp.S.previewFrame || []).slice(0, 4)]`);
+    check('Scenes & FX preview shows the scene without sending it to the rig', pv[2] === 255 && last && last[2] !== 255, `preview ${JSON.stringify(pv)} rig ${JSON.stringify(px())}`);
+    await js(`window.__msp.enterSandbox()`);
+    await sleep(300);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/scenes-preview.png', img.toPNG()));
+    await js(`document.querySelector('#sandbox-keep').click()`);
     // timeline: snap + chase block
     await js(`document.querySelector('#tabs button[data-tab="show"]').click()`);
     await sleep(200);

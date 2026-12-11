@@ -46,9 +46,18 @@
     <button data-tab="patch">Patch</button>
     <button data-tab="settings">Settings</button>
     <div class="spacer"></div>
+    <button id="sandbox-btn" class="sandbox-btn hidden" title="Leave the sandbox, keeping changes (S)">Sandbox on</button>
     <span id="showname"></span>
     <button id="help-btn" title="How to Use (F1)">? Help</button>
   </nav>
+  <div id="sandbox-bar" class="hidden">
+    <b>SANDBOX</b>
+    <span id="sandbox-msg">Try anything. The rig is holding its last look, and only the virtual stage shows your changes.</span>
+    <div class="spacer"></div>
+    <label title="Send what you're trying to the real lights too"><input type="checkbox" id="sandbox-rig" /> Send to rig</label>
+    <button id="sandbox-keep" class="primary">Keep changes</button>
+    <button id="sandbox-discard">Throw away</button>
+  </div>
 
   <main>
     <section id="tab-show" class="tab active">
@@ -92,7 +101,7 @@
           <label>Fade <input id="tl-fade" type="number" min="0" step="0.1" value="1" class="num" />s</label>
           <button id="tl-add" title="Add look at playhead / cursor (M)">Add at playhead</button>
           <button id="tl-record" title="Arm: number keys 1-9 drop scene 1-9 at the playhead (R)">● Rec</button>
-          <label title="Show the timeline's look on stage while you move the cursor"><input type="checkbox" id="tl-preview" /> Live preview</label>
+          <label id="tl-preview-wrap" title="While nothing is playing: the lights (rig and virtual stage) show the timeline's look at the blue cursor"><input type="checkbox" id="tl-preview" /> Live preview</label><span id="tl-following" class="muted small hidden">Playing: lights follow the song</span>
           <button id="tl-play-cursor" title="Play this cue from the cursor">▶ From cursor</button>
           <button id="tl-zoom-out">−</button><button id="tl-zoom-in">+</button><button id="tl-fit">Fit</button>
         </div>
@@ -116,7 +125,14 @@
         </div>
         <div id="live-grid"></div>
       </div>
-      <div class="panel" id="live-side"></div>
+      <div id="live-right">
+        <div class="panel" id="live-stage-panel">
+          <div class="lsp-head"><strong>Stage</strong><span class="muted small">live output</span><div class="spacer"></div>
+            <button id="live-stage-size" class="link" title="Make the stage view bigger or smaller">Bigger</button></div>
+          <canvas id="live-stage" title="Live stage preview (double-click to open the Stage tab)"></canvas>
+        </div>
+        <div class="panel" id="live-side"></div>
+      </div>
     </section>
 
     <section id="tab-scenes" class="tab">
@@ -132,6 +148,16 @@
         <ul id="scene-list"></ul>
       </div>
       <div id="scene-editor" class="panel"></div>
+      <div id="fx-right">
+        <div class="panel" id="fx-stage-panel">
+          <div class="lsp-head"><strong>Stage preview</strong><span class="muted small">shows what you're editing</span></div>
+          <canvas id="fx-stage" title="Preview of what you're editing (double-click to open the Stage tab)"></canvas>
+        </div>
+        <div class="panel" id="fx-sandbox-panel">
+          <button id="fx-sandbox" class="sandbox-btn" title="Try out lights and effects. Nothing is kept unless you choose Keep changes (S)">Try in sandbox</button>
+          <p class="muted small">The preview always shows the scene, chase or effect you've selected. Tick <b>Send to rig</b> to see it on the real lights. Use the <b>sandbox</b> to experiment freely: the rig holds its look, and you can keep or throw away everything you changed.</p>
+        </div>
+      </div>
     </section>
 
     <section id="tab-stage" class="tab">
