@@ -279,6 +279,17 @@ app.whenReady().then(async () => {
     await sleep(150);
     const aligned = await js(`(() => { const f = window.__msp.S.show.fixtures; return f[0].stage.x === f[1].stage.x; })()`);
     check('stage guide lines fixtures up', aligned);
+    // Light the set: a red and a blue par throw coloured light on the backdrop, mixing where they overlap.
+    const setLight = await js(`(() => {
+      const c = document.createElement('canvas'); c.style.cssText = 'position:fixed;left:0;top:0;width:400px;height:250px'; document.body.appendChild(c);
+      c.getContext('2d', { willReadFrequently: true }); const v = new window.__msp.StageView(c);
+      const fxs = [{ id: 'a', name: 'A', profile: 'drgb', address: 1, stage: { x: 0.4, y: 0.15, shape: 'par', angle: 0, beam: 1 } },
+                   { id: 'b', name: 'B', profile: 'drgb', address: 5, stage: { x: 0.6, y: 0.15, shape: 'par', angle: 0, beam: 1 } }];
+      const f = new Uint8Array(512); f.set([255, 255, 0, 0, 255, 0, 0, 255]);
+      const px = (real, x, y) => { v.draw(fxs, f, { background: '#000000', floor: 0.8, haze: 0, showLabels: false, realistic: real, wall: '#ffffff', floorTone: '#ffffff', ambient: 0 }); const d = c.getContext('2d').getImageData(Math.round(x * c.width), Math.round(y * c.height), 1, 1).data; return [d[0], d[1], d[2]]; };
+      const out = { redWall: px(true, 0.3, 0.55), mix: px(true, 0.5, 0.79), off: px(false, 0.3, 0.55) };
+      c.remove(); return out; })()`);
+    check('light the set: coloured spill and blending on the backdrop', setLight.redWall[0] > 40 && setLight.redWall[0] > setLight.redWall[2] * 2 && setLight.mix[0] > 40 && setLight.mix[2] > 40 && setLight.off[0] < setLight.redWall[0], JSON.stringify(setLight));
     await js(`document.querySelector('#tabs button[data-tab="show"]').click()`);
     await sleep(200);
     // ---- Fixture library

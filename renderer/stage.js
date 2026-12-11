@@ -4,7 +4,18 @@ import { fixtureChannels } from './engine.js';
 
 export const SHAPES = { par: 'Par / wash', spot: 'Spot (narrow)', bar: 'LED bar', mover: 'Moving head', blinder: 'Blinder / flood' };
 
-export const DEFAULT_STAGE = { background: '#0e0e0b', floor: 0.86, showLabels: true, haze: 0.5 };
+// realistic: light the set (backdrop + floor reflect what the fixtures throw at them).
+// wall / floorTone: what colour the set is under white light. backdrop: optional image (data URL).
+export const DEFAULT_STAGE = { background: '#0e0e0b', floor: 0.86, showLabels: true, haze: 0.5, realistic: true, wall: '#8c877c', floorTone: '#6a655c', ambient: 0.05, backdrop: '' };
+
+const backdropCache = new Map(); // data URL -> HTMLImageElement
+function backdropImage(src) {
+  if (!src) return null;
+  let img = backdropCache.get(src);
+  if (!img) { img = new Image(); img.src = src; backdropCache.set(src, img); if (backdropCache.size > 4) backdropCache.delete(backdropCache.keys().next().value); }
+  return img.complete && img.naturalWidth ? img : null;
+}
+const mkCanvas = () => document.createElement('canvas');
 
 // Colour + intensity a fixture is outputting, from its DMX channels.
 export function fixtureLight(fx, frame) {
@@ -172,25 +183,20 @@ export class StageView {
     g.strokeStyle = '#2a2f3a'; g.beginPath(); g.moveTo(0, floorY + 0.5); g.lineTo(W, floorY + 0.5); g.stroke();
     const haze = stage.haze ?? 0.5;
     const unit = Math.min(W, H);
-
-    // beams (additive)
-    g.globalCompositeOperation = 'lighter';
+    const realistic = stage.realistic !== false;
+    const lights = [];
     for (const fx of fixtures) {
       if (!fx.stage) continue;
       const L = fixtureLight(fx, frame);
       if (L.intensity <= 0.01) continue;
-      const s = fx.stage;
-      const x = s.x * W, y = s.y * H;
+      lights.push({ fx, L, ...beamGeometry(fx.stage, L, W, H, floorY) });
+    }
+    if (realistic) this.lightSet(g, lights, stage, W, H, floorY, unit);
+
+    // beams (additive)
+    g.globalCompositeOperation = 'lighter';
+    for (const { L, x, y, ex, ey, half, nx, ny } of lights) {
       const col = (a) => `rgba(${L.rgb[0] | 0},${L.rgb[1] | 0},${L.rgb[2] | 0},${a})`;
-      let angle = (s.angle || 0) * Math.PI / 180;
-      if (L.pan !== null) angle += (L.pan - 0.5) * Math.PI * 0.9;
-      const tiltScale = L.tilt !== null ? 0.4 + L.tilt * 0.6 : 1;
-      const beam = (s.beam || 1);
-      const spread = { spot: 0.06, mover: 0.08, par: 0.22, bar: 0.3, blinder: 0.5 }[s.shape || 'par'] * beam;
-      const len = Math.max(20, (floorY - y)) / Math.max(0.2, Math.cos(angle)) * tiltScale;
-      const ex = x + Math.sin(angle) * len, ey = y + Math.cos(angle) * len;
-      const half = len * Math.tan(spread);
-      const nx = Math.cos(angle), ny = -Math.sin(angle);
       if (haze > 0) {
         const grad = g.createLinearGradient(x, y, ex, ey);
         grad.addColorStop(0, col(0.55 * L.intensity * haze));
@@ -206,7 +212,7 @@ export class StageView {
         const rx = Math.max(10, half * 1.1), ry = Math.max(4, rx * 0.22);
         g.save(); g.translate(ex, floorY); g.scale(1, ry / rx);
         const pool = g.createRadialGradient(0, 0, 0, 0, 0, rx);
-        pool.addColorStop(0, col(0.75 * L.intensity));
+        pool.addColorStop(0, col((realistic ? 0.3 : 0.75) * L.intensity));
         pool.addColorStop(1, col(0));
         g.fillStyle = pool;
         g.beginPath(); g.arc(0, 0, rx, 0, Math.PI * 2); g.fill(); g.restore();
@@ -270,6 +276,109 @@ export class StageView {
     }
   }
 }
+
+// Where a fixture's beam goes, in canvas pixels.
+function beamGeometry(s, L, W, H, floorY) {
+  const x = s.x * W, y = s.y * H;
+  let angle = (s.angle || 0) * Math.PI / 180;
+  if (L.pan !== null) angle += (L.pan - 0.5) * Math.PI * 0.9;
+  const tiltScale = L.tilt !== null ? 0.4 + L.tilt * 0.6 : 1;
+  const spread = { spot: 0.06, mover: 0.08, par: 0.22, bar: 0.3, blinder: 0.5 }[s.shape || 'par'] * (s.beam || 1);
+  const len = Math.max(20, (floorY - y)) / Math.max(0.2, Math.cos(angle)) * tiltScale;
+  const ex = x + Math.sin(angle) * len, ey = y + Math.cos(angle) * len;
+  return { x, y, ex, ey, len, spread, half: len * Math.tan(spread), nx: Math.cos(angle), ny: -Math.sin(angle), shape: s.shape || 'par' };
+}
+
+StageView.prototype.lightSet = function lightSet(g, lights, stage, W, H, floorY, unit) {
+  // 1. Light map (quarter resolution: upscaling softens it like real spill).
+  const q = 0.25;
+  const lw = Math.max(8, Math.round(W * q)), lh = Math.max(8, Math.round(H * q));
+  const lm = this._lm || (this._lm = mkCanvas());
+  if (lm.width !== lw || lm.height !== lh) { lm.width = lw; lm.height = lh; }
+  const m = lm.getContext('2d');
+  m.setTransform(1, 0, 0, 1, 0, 0);
+  m.globalCompositeOperation = 'source-over';
+  const amb = Math.round(Math.max(0, Math.min(1, stage.ambient ?? 0.05)) * 255);
+  m.fillStyle = `rgb(${amb},${amb},${amb})`; m.fillRect(0, 0, lw, lh);
+  m.setTransform(q, 0, 0, q, 0, 0);
+  m.globalCompositeOperation = 'lighter';
+  m.filter = `blur(${Math.max(1, Math.round(unit * q * 0.012))}px)`; // spill has soft edges
+  for (const { L, x, y, ex, ey, half, nx, ny, len, shape } of lights) {
+    const I = L.intensity;
+    const col = (a) => `rgba(${L.rgb[0] | 0},${L.rgb[1] | 0},${L.rgb[2] | 0},${Math.max(0, Math.min(1, a))})`;
+    const wide = shape === 'blinder' || shape === 'bar' || shape === 'par';
+    // the beam's spill on the backdrop behind it
+    const cone = m.createLinearGradient(x, y, ex, ey);
+    cone.addColorStop(0, col(0.55 * I)); cone.addColorStop(1, col(0.25 * I));
+    m.fillStyle = cone;
+    m.beginPath();
+    m.moveTo(x - nx * 6, y - ny * 6); m.lineTo(x + nx * 6, y + ny * 6);
+    m.lineTo(ex + nx * half * 1.25, ey + ny * half * 1.25); m.lineTo(ex - nx * half * 1.25, ey - ny * half * 1.25);
+    m.closePath(); m.fill();
+    // soft wash around the beam (wider for washes and blinders)
+    const mx = (x + ex) / 2, my = (y + ey) / 2;
+    const wr = Math.max(half * 1.6, len * (wide ? 0.55 : 0.3));
+    const wash = m.createRadialGradient(mx, my, 0, mx, my, wr);
+    wash.addColorStop(0, col((wide ? 0.45 : 0.25) * I)); wash.addColorStop(1, col(0));
+    m.fillStyle = wash; m.beginPath(); m.arc(mx, my, wr, 0, Math.PI * 2); m.fill();
+    // glow on the set around the lens
+    const gr = unit * (wide ? 0.16 : 0.1);
+    const lg = m.createRadialGradient(x, y, 0, x, y, gr);
+    lg.addColorStop(0, col(0.5 * I)); lg.addColorStop(1, col(0));
+    m.fillStyle = lg; m.beginPath(); m.arc(x, y, gr, 0, Math.PI * 2); m.fill();
+    if (ey >= floorY - 4) {
+      // pool on the floor, and the bounce it throws up the backdrop
+      const rx = Math.max(14, half * 1.35);
+      m.save(); m.translate(ex, floorY + 2); m.scale(1, Math.max(0.18, 0.3));
+      const pool = m.createRadialGradient(0, 0, 0, 0, 0, rx);
+      pool.addColorStop(0, col(1.2 * I)); pool.addColorStop(0.6, col(0.6 * I)); pool.addColorStop(1, col(0));
+      m.fillStyle = pool; m.beginPath(); m.arc(0, 0, rx, 0, Math.PI * 2); m.fill(); m.restore();
+      const br = rx * 1.7;
+      const bounce = m.createRadialGradient(ex, floorY, 0, ex, floorY, br);
+      bounce.addColorStop(0, col(0.4 * I)); bounce.addColorStop(1, col(0));
+      m.fillStyle = bounce; m.beginPath(); m.arc(ex, floorY, br, 0, Math.PI * 2); m.fill();
+    }
+  }
+  m.filter = 'none';
+  // 2. The set as it looks under white light (cached until size / colours / image change).
+  const img = backdropImage(stage.backdrop);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const key = `${W}x${H}@${dpr}|${floorY}|${stage.wall}|${stage.floorTone}|${img ? stage.backdrop.length : 0}`;
+  const al = this._al || (this._al = mkCanvas());
+  if (this._alKey !== key) {
+    al.width = Math.round(W * dpr); al.height = Math.round(H * dpr);
+    const a = al.getContext('2d');
+    a.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const wallTone = stage.wall || '#8c877c', floorTone = stage.floorTone || '#6a655c';
+    if (img) {
+      // cover-fit the image over the backdrop area
+      const sc = Math.max(W / img.naturalWidth, floorY / img.naturalHeight);
+      const iw = img.naturalWidth * sc, ih = img.naturalHeight * sc;
+      a.drawImage(img, (W - iw) / 2, (floorY - ih) / 2, iw, ih);
+    } else {
+      const wg = a.createLinearGradient(0, 0, 0, floorY);
+      wg.addColorStop(0, shade(wallTone, -30)); wg.addColorStop(1, wallTone);
+      a.fillStyle = wg; a.fillRect(0, 0, W, floorY);
+    }
+    const fg = a.createLinearGradient(0, floorY, 0, H);
+    fg.addColorStop(0, floorTone); fg.addColorStop(1, shade(floorTone, -25));
+    a.fillStyle = fg; a.fillRect(0, floorY, W, H - floorY);
+    this._alKey = key;
+  }
+  // 3. lit set = set colour x light, added over the dark unlit stage
+  const lit = this._lit || (this._lit = mkCanvas());
+  if (lit.width !== al.width || lit.height !== al.height) { lit.width = al.width; lit.height = al.height; }
+  const l = lit.getContext('2d');
+  l.globalCompositeOperation = 'source-over';
+  l.drawImage(al, 0, 0);
+  l.globalCompositeOperation = 'multiply';
+  l.imageSmoothingEnabled = true; l.imageSmoothingQuality = 'high';
+  l.drawImage(lm, 0, 0, lit.width, lit.height);
+  g.save();
+  g.globalCompositeOperation = 'lighter';
+  g.drawImage(lit, 0, 0, W, H);
+  g.restore();
+};
 
 function shade(hex, amt) {
   const n = parseInt((hex || '#000000').slice(1), 16);
