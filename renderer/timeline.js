@@ -162,10 +162,10 @@ export class Timeline {
     }
     const g = c.getContext('2d');
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.fillStyle = '#101216';
+    g.fillStyle = '#12120e';
     g.fillRect(0, 0, W, H);
     if (!this.duration) {
-      g.fillStyle = '#666'; g.font = '13px -apple-system, system-ui, sans-serif';
+      g.fillStyle = '#666'; g.font = '13px Figtree, system-ui, sans-serif';
       g.fillText('Select an audio cue to see its waveform and lighting timeline', 16, H / 2);
       return;
     }
@@ -197,7 +197,7 @@ export class Timeline {
     if (this.peaks) {
       const p = this.peaks;
       const bucketsPerSec = p.sampleRate / p.bucket;
-      g.fillStyle = '#5fa8d3';
+      g.fillStyle = '#b8a136';
       for (let x = 0; x < W; x++) {
         const t0 = this.xt(x), t1 = this.xt(x + 1);
         let b0 = Math.floor(t0 * bucketsPerSec), b1 = Math.max(b0 + 1, Math.floor(t1 * bucketsPerSec));
@@ -211,9 +211,9 @@ export class Timeline {
     }
 
     // ruler
-    g.fillStyle = '#1b1e24'; g.fillRect(0, 0, W, RULER);
-    g.fillStyle = '#8a93a3'; g.strokeStyle = '#3a404b';
-    g.font = '10px -apple-system, system-ui, sans-serif';
+    g.fillStyle = '#1c1c16'; g.fillRect(0, 0, W, RULER);
+    g.fillStyle = '#a3a394'; g.strokeStyle = '#3a3a30';
+    g.font = '10px Figtree, system-ui, sans-serif';
     const step = niceStep(this.viewDur / (W / 90));
     for (let t = Math.ceil(this.viewStart / step) * step; t <= this.viewStart + this.viewDur; t += step) {
       const x = Math.round(this.tx(t)) + 0.5;
@@ -222,8 +222,8 @@ export class Timeline {
     }
 
     // event lane
-    g.fillStyle = '#16191e'; g.fillRect(0, H - LANE, W, LANE);
-    g.font = '11px -apple-system, system-ui, sans-serif';
+    g.fillStyle = '#191914'; g.fillRect(0, H - LANE, W, LANE);
+    g.font = '11px Figtree, system-ui, sans-serif';
     for (const ev of sorted) {
       const x = Math.round(this.tx(ev.time)) + 0.5;
       const info = this.sceneInfo(ev.sceneId);
@@ -244,7 +244,7 @@ export class Timeline {
 
     // cursor
     const cx = Math.round(this.tx(this.cursor)) + 0.5;
-    g.strokeStyle = '#f0c419'; g.setLineDash([4, 3]);
+    g.strokeStyle = '#8ab8ff'; g.setLineDash([4, 3]);
     g.beginPath(); g.moveTo(cx, RULER); g.lineTo(cx, H - LANE); g.stroke();
     g.setLineDash([]);
 

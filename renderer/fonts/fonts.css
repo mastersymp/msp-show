@@ -1,0 +1,5 @@
+/* Figtree and IBM Plex Mono, bundled so the app works offline at a venue.
+   Both are licensed under the SIL Open Font License 1.1 (see OFL.txt). */
+@font-face { font-family: 'Figtree'; font-style: normal; font-weight: 300 900; font-display: block; src: url(Figtree-latin.woff2) format('woff2'); }
+@font-face { font-family: 'IBM Plex Mono'; font-style: normal; font-weight: 400; font-display: block; src: url(IBMPlexMono-400.woff2) format('woff2'); }
+@font-face { font-family: 'IBM Plex Mono'; font-style: normal; font-weight: 600; font-display: block; src: url(IBMPlexMono-600.woff2) format('woff2'); }

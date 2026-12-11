@@ -74,6 +74,12 @@ app.whenReady().then(async () => {
     await sleep(1500); // ~3.3s -> mid fade to blue
     check('mid crossfade at ~3.3s', last && last[1] > 0 && last[1] < 255 && last[3] > 0 && last[3] < 255, last && `[${last[0]},${last[1]},${last[3]}]`);
     await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/playing.png', img.toPNG()));
+    await js(`document.documentElement.dataset.theme = 'light'`);
+    await sleep(150);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/playing-light.png', img.toPNG()));
+    await js(`document.documentElement.dataset.theme = 'dark'`);
+    await sleep(150);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/playing-dark.png', img.toPNG()));
     await js(`document.querySelector('#tabs button[data-tab="stage"]').click()`);
     await sleep(250);
     await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/stage-live.png', img.toPNG()));

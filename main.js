@@ -13,7 +13,7 @@ function createWindow() {
     height: 900,
     minWidth: 1100,
     minHeight: 700,
-    backgroundColor: '#15171c',
+    backgroundColor: '#0e0e0b',
     title: 'MSP Show',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

@@ -801,6 +801,12 @@ async function renderSettings() {
         <label>Level <input id="au-ltclevel" type="number" min="-40" max="0" step="1" value="${a.ltcLevelDb}" class="num" /> dBFS</label>
         <p class="muted small">Each audio cue sends LTC that is sample-locked to the song. Set each cue's start timecode in its inspector. Keep LTC on its own output, never on the PA.</p>
       </div>
+      <h3>Appearance</h3>
+      <div class="grid col">
+        <label>Theme <select id="ui-theme">
+          ${[['system', 'Match my computer'], ['dark', 'Dark'], ['light', 'Light']].map(([v, n]) => `<option value="${v}" ${uiTheme() === v ? 'selected' : ''}>${n}</option>`).join('')}
+        </select></label>
+      </div>
       <h3>Defaults</h3>
       <div class="grid col">
         <label>New look fade <input id="def-fade" type="number" min="0" step="0.1" value="${S.show.settings.defaultFade}" class="num" /> s</label>
@@ -1336,6 +1342,7 @@ function wireEvents() {
     else if (t.id === 'au-rate') { mutate(() => { a.ltcRate = t.value; }, { render: false }); audio.applySettings({ ltcRate: t.value }); }
     else if (t.id === 'au-ltclevel') { mutate(() => { a.ltcLevelDb = Number(t.value); }, { render: false }); audio.applySettings({ ltcLevelDb: a.ltcLevelDb }); }
     else if (t.id === 'def-fade') { mutate(() => { S.show.settings.defaultFade = Math.max(0, Number(t.value) || 0); }, { render: false }); $('#tl-fade').value = S.show.settings.defaultFade; }
+    else if (t.id === 'ui-theme') setUiTheme(t.value);
     else if (t.id === 'def-stop') mutate(() => { S.show.settings.stopFade = Math.max(0, Number(t.value) || 0); }, { render: false });
   });
   sp.addEventListener('click', async (e) => {
@@ -1433,9 +1440,19 @@ function wireStage() {
   });
 }
 
+// ---------------------------------------------------------------- appearance (per computer, not per show)
+
+function uiTheme() { return localStorage.getItem('msp-theme') || 'system'; }
+function setUiTheme(v) {
+  localStorage.setItem('msp-theme', v);
+  if (v === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = v;
+}
+
 // ---------------------------------------------------------------- boot
 
 async function boot() {
+  setUiTheme(uiTheme());
   audio = new AudioEngine();
   wireEvents();
   wireStage();

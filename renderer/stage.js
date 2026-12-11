@@ -4,7 +4,7 @@ import { fixtureChannels } from './engine.js';
 
 export const SHAPES = { par: 'Par / wash', spot: 'Spot (narrow)', bar: 'LED bar', mover: 'Moving head', blinder: 'Blinder / flood' };
 
-export const DEFAULT_STAGE = { background: '#0b0d12', floor: 0.86, showLabels: true, haze: 0.5 };
+export const DEFAULT_STAGE = { background: '#0e0e0b', floor: 0.86, showLabels: true, haze: 0.5 };
 
 // Colour + intensity a fixture is outputting, from its DMX channels.
 export function fixtureLight(fx, frame) {
@@ -172,7 +172,7 @@ export class StageView {
 
     // fixture bodies + labels
     g.globalCompositeOperation = 'source-over';
-    g.font = '10px -apple-system, system-ui, sans-serif';
+    g.font = '10px Figtree, system-ui, sans-serif';
     g.textAlign = 'center';
     for (const fx of fixtures) {
       if (!fx.stage) continue;
@@ -199,7 +199,7 @@ export class StageView {
     }
     g.textAlign = 'left';
     if (!fixtures.length) {
-      g.fillStyle = '#666'; g.font = '13px -apple-system, system-ui, sans-serif';
+      g.fillStyle = '#666'; g.font = '13px Figtree, system-ui, sans-serif';
       g.fillText('Patch fixtures to see them on the stage', 16, 24);
     }
   }

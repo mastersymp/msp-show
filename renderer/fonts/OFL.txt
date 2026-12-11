@@ -1,0 +1,5 @@
+Figtree: Copyright 2022 The Figtree Project Authors (https://github.com/erikdkennedy/figtree)
+IBM Plex Mono: Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"
+
+These Font Software are licensed under the SIL Open Font License, Version 1.1.
+The full license text is available at https://openfontlicense.org/open-font-license-official-text/
