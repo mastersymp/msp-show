@@ -15,6 +15,7 @@ function createWindow() {
     minHeight: 700,
     backgroundColor: '#0e0e0b',
     title: 'MSP StageQ',
+    icon: path.join(__dirname, 'renderer', 'brand', 'icon-256.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -144,6 +145,12 @@ app.whenReady().then(() => {
   });
   session.defaultSession.setPermissionCheckHandler((_wc, permission) =>
     permission === 'media' || permission === 'speaker-selection');
+  app.setAboutPanelOptions({
+    applicationName: 'MSP StageQ',
+    applicationVersion: app.getVersion(),
+    copyright: 'MasterSym Productions',
+    iconPath: path.join(__dirname, 'renderer', 'brand', 'icon-256.png'),
+  });
   buildMenu();
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

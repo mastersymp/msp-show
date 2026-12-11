@@ -1468,6 +1468,7 @@ async function boot() {
   setInterval(lightingTick, 1000 / 60);
   setInterval(async () => { if (S.show.settings.output.type !== 'none') { S.dmxStatus = await window.msp.dmxStatus(); updateOutStatus(); } }, 2000);
   requestAnimationFrame(uiLoop);
+  setTimeout(() => { const sp = $('#splash'); sp.classList.add('hide'); setTimeout(() => sp.remove(), 600); }, 1400);
   // Browsers start AudioContext suspended until a user gesture.
   const resume = () => { if (audio.ctx.state !== 'running') audio.ctx.resume(); };
   window.addEventListener('mousedown', resume);

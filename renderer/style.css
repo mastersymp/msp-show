@@ -31,7 +31,7 @@ input[type=checkbox], input[type=radio], input[type=range] { accent-color: var(-
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; user-select: none; }
 input, select, textarea { user-select: text; }
 body { display: flex; flex-direction: column; }
-button { font-weight: 600; background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 5px 10px; font: inherit; cursor: pointer; }
+button { white-space: nowrap; font-weight: 600; background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 5px 10px; font: inherit; cursor: pointer; }
 button:hover { border-color: var(--acc); }
 button.primary { background: var(--acc); border-color: var(--acc); color: #fff; font-weight: 600; }
 button.danger { border-color: var(--danger); color: var(--danger); }
@@ -46,7 +46,7 @@ label { color: var(--muted); display: inline-flex; align-items: center; gap: 6px
 .spacer { flex: 1; }
 
 /* top bar */
-#topbar { display: flex; align-items: center; gap: 18px; padding: 10px 14px; background: var(--brand); border-bottom: 4px solid; border-image: var(--msp-gradient) 1; }
+#topbar { display: flex; align-items: center; gap: 14px; padding: 10px 14px; background: var(--brand); border-bottom: 4px solid; border-image: var(--msp-gradient) 1; }
 #go-btn { background: var(--acc); color: #fff; font-size: 26px; font-weight: 900; width: 110px; height: 58px; border: none; border-radius: 8px; letter-spacing: 2px; }
 #go-btn:active { transform: scale(0.97); }
 #standby { min-width: 220px; max-width: 340px; }
@@ -166,3 +166,19 @@ table.keys td { padding: 3px 8px; } table.keys td:first-child { font-family: 'IB
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(80px); background: #1a1a14; color: #fff; font-weight: 600; padding: 12px 18px; border-radius: 10px; transition: transform .2s; pointer-events: none; z-index: 10; max-width: 70vw; }
 #toast.show { transform: translateX(-50%) translateY(0); }
 #toast.error { background: #8e1f1f; }
+
+/* MSP lockups: stacked (logo B, header) and horizontal (logo A, splash). Q picked out in contrast. */
+.brand { display: flex; flex-direction: column; align-items: center; padding: 2px 4px 0 0; flex: none; }
+.brand .mlogo { height: 34px; width: auto; display: block; }
+.lrule { display: block; width: 64px; height: 2px; margin: 2px 0 3px; background: var(--msp-gradient); border-radius: 2px; }
+.mword { font: 900 12px/1 Figtree, sans-serif; letter-spacing: 2.5px; margin-right: -2.5px; color: var(--ch); }
+em { font-style: normal; }
+.mword em, .lockA em { color: light-dark(#d4a800, #7fae1e); }
+#splash { position: fixed; inset: 0; z-index: 100; background: var(--bg); display: flex; align-items: center; justify-content: center; transition: opacity .5s; }
+#splash.hide { opacity: 0; pointer-events: none; }
+.lockA { display: flex; align-items: center; gap: 22px; }
+.lockA .mlogo { height: 120px; }
+.lockA .vbar { display: block; width: 5px; align-self: stretch; margin: 10px 0; border-radius: 3px; background: linear-gradient(#d4a800, #2e5000); }
+.lockA .aw { display: flex; flex-direction: column; gap: 10px; }
+.lockA .aw b { font: 800 56px/1 Figtree, sans-serif; letter-spacing: .2em; margin-right: -.2em; color: var(--ch); }
+.lockA .aw span { font: 600 15px/1.4 Figtree, sans-serif; letter-spacing: .18em; color: var(--muted); }
