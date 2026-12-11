@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:" />
+  <title>MSP Show</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header id="topbar">
+    <button id="go-btn" title="GO (Space)">GO</button>
+    <div id="standby">
+      <div class="label">Standby</div>
+      <div id="standby-name">—</div>
+    </div>
+    <div class="transport">
+      <button id="pause-btn" title="Pause / resume all (P)">Pause</button>
+      <button id="stopall-btn" title="Fade out all audio (.)">Stop all</button>
+      <button id="panic-btn" class="danger" title="Panic: stop everything now (Esc)">Panic</button>
+    </div>
+    <div id="clock">
+      <div id="clock-pos">0:00.00</div>
+      <div id="clock-sub"><span id="clock-remain">-0:00</span> <span id="clock-tc" title="SMPTE timecode being sent">--:--:--:--</span></div>
+    </div>
+    <div id="master">
+      <label>GM <input type="range" id="gm" min="0" max="100" value="100" /></label>
+      <span id="gm-val">100%</span>
+      <button id="blackout-btn" title="Blackout (B)">Blackout</button>
+    </div>
+    <div id="outstatus" title="DMX output"><span class="dot"></span><span id="outstatus-text">No DMX output</span></div>
+  </header>
+
+  <nav id="tabs">
+    <button data-tab="show" class="active">Show</button>
+    <button data-tab="scenes">Scenes</button>
+    <button data-tab="patch">Patch</button>
+    <button data-tab="settings">Settings</button>
+    <div class="spacer"></div>
+    <span id="showname"></span>
+  </nav>
+
+  <main>
+    <section id="tab-show" class="tab active">
+      <div id="show-top">
+        <div id="cuelist-panel" class="panel">
+          <div class="toolbar">
+            <button id="add-audio" title="Add audio cues (or drag files here)">+ Audio</button>
+            <button id="add-light" title="Add a lighting cue">+ Light</button>
+            <button id="add-stop" title="Add a stop-all cue">+ Stop</button>
+            <div class="spacer"></div>
+            <button id="cue-up" title="Move up (⌘↑)">↑</button>
+            <button id="cue-down" title="Move down (⌘↓)">↓</button>
+            <button id="cue-del" title="Delete cue">Delete</button>
+          </div>
+          <div id="cuelist-scroll">
+            <table id="cuelist">
+              <thead><tr><th class="c-sb"></th><th class="c-num">#</th><th>Name</th><th class="c-type">Type</th><th class="c-dur">Duration</th><th class="c-follow">Then</th><th class="c-state">Status</th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <div id="drop-hint">Drop audio files here, or click + Audio</div>
+          </div>
+        </div>
+        <div id="inspector" class="panel"></div>
+      </div>
+      <div id="timeline-panel" class="panel">
+        <div class="toolbar" id="tl-toolbar">
+          <strong id="tl-title">Lighting timeline</strong>
+          <span class="muted" id="tl-hint">Click to set cursor (or seek while playing) · double-click to add a look · drag markers · right-click deletes · ⌘-scroll zooms</span>
+          <div class="spacer"></div>
+          <label>Look <select id="tl-scene"></select></label>
+          <label>Fade <input id="tl-fade" type="number" min="0" step="0.1" value="1" class="num" />s</label>
+          <button id="tl-add" title="Add look at playhead / cursor (M)">Add at playhead</button>
+          <button id="tl-record" title="Arm: number keys 1-9 drop scene 1-9 at the playhead (R)">● Rec</button>
+          <label title="Show the timeline's look on stage while you move the cursor"><input type="checkbox" id="tl-preview" /> Live preview</label>
+          <button id="tl-play-cursor" title="Play this cue from the cursor">▶ From cursor</button>
+          <button id="tl-zoom-out">−</button><button id="tl-zoom-in">+</button><button id="tl-fit">Fit</button>
+        </div>
+        <canvas id="tl-canvas"></canvas>
+        <div id="tl-events-scroll"><table id="tl-events"><thead><tr><th>Time</th><th>Look</th><th>Fade (s)</th><th></th></tr></thead><tbody></tbody></table></div>
+      </div>
+    </section>
+
+    <section id="tab-scenes" class="tab">
+      <div id="scene-list-panel" class="panel">
+        <div class="toolbar">
+          <button id="scene-new">+ New</button>
+          <button id="scene-dup">Duplicate</button>
+          <button id="scene-del">Delete</button>
+        </div>
+        <ul id="scene-list"></ul>
+      </div>
+      <div id="scene-editor" class="panel"></div>
+    </section>
+
+    <section id="tab-patch" class="tab">
+      <div class="panel" id="patch-panel"></div>
+    </section>
+
+    <section id="tab-settings" class="tab">
+      <div class="panel" id="settings-panel"></div>
+    </section>
+  </main>
+
+  <div id="toast"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

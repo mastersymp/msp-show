@@ -1,0 +1,1376 @@
+import {
+  PROFILES, fixtureChannels, fixtureFootprint, timelineLook, fadeLook, targetFor, finalizeFrame,
+  patchConflicts, nextFreeAddress, formatTime, parseTime, uid, applyTarget,
+} from './engine.js';
+import { AudioEngine } from './audio.js';
+import { Timeline, hexA, textOn } from './timeline.js';
+import { LTC_RATES, parseTimecode, tcAtPosition, formatTc } from './ltc.js';
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const basename = (p) => String(p || '').split(/[\\/]/).pop();
+const stripExt = (n) => n.replace(/\.[^.]+$/, '');
+const SCENE_COLORS = ['#e74c3c', '#3498db', '#2ecc71', '#f1c40f', '#9b59b6', '#e67e22', '#1abc9c', '#ecf0f1', '#e84393', '#00cec9'];
+
+// ---------------------------------------------------------------- state
+
+function newShow() {
+  return {
+    format: 'msp-show', version: 1,
+    cues: [],
+    fixtures: [],
+    scenes: [],
+    settings: {
+      output: { type: 'none', serialPath: '', host: '255.255.255.255', universe: 0 },
+      audio: { deviceId: '', musicCh: 1, ltcCh: 0, ltcLevelDb: -10, ltcRate: '30' },
+      defaultFade: 1,
+      stopFade: 2,
+    },
+  };
+}
+
+const S = {
+  show: newShow(),
+  filePath: null,
+  dirty: false,
+  selectedCueId: null,
+  selectedEventId: null,
+  selectedSceneId: null,
+  sceneLive: false,
+  selectedFixtures: new Set(),
+  runs: new Map(), // cueId -> run
+  lightSource: { type: 'static' },
+  look: new Float32Array(512),
+  lastFrame: new Uint8Array(512),
+  master: 1,
+  blackout: false,
+  cursor: new Map(), // cueId -> cursor time
+  record: false,
+  preview: false,
+  focus: 'cues', // 'cues' | 'timeline'
+  undo: [],
+  redo: [],
+  missing: new Set(),
+  loadingCues: new Set(),
+  dmxStatus: null,
+  sceneCache: new Map(),
+};
+
+let audio;
+let timeline;
+
+// ---------------------------------------------------------------- helpers
+
+const cues = () => S.show.cues;
+const cueById = (id) => cues().find((c) => c.id === id);
+const cueIndex = (id) => cues().findIndex((c) => c.id === id);
+const scenesById = () => new Map(S.show.scenes.map((s) => [s.id, s]));
+const selectedCue = () => cueById(S.selectedCueId);
+
+function sceneInfo(id) {
+  if (id === '__blackout') return { name: 'Blackout', color: '#444444' };
+  const sc = S.show.scenes.find((s) => s.id === id);
+  return sc ? { name: sc.name, color: sc.color || '#888888' } : { name: '(missing look)', color: '#666666' };
+}
+
+function toast(msg, kind = 'info') {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = `show ${kind}`;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { t.className = ''; }, kind === 'error' ? 5000 : 2500);
+}
+
+function snapshot() { return JSON.stringify(S.show); }
+
+function mutate(fn, opts = {}) {
+  if (!opts.noUndo) {
+    S.undo.push(snapshot());
+    if (S.undo.length > 100) S.undo.shift();
+    S.redo = [];
+  }
+  fn();
+  S.sceneCache.clear();
+  markDirty();
+  if (opts.render !== false) renderAll();
+}
+
+function markDirty() {
+  S.dirty = true;
+  updateTitle();
+  clearTimeout(markDirty._t);
+  markDirty._t = setTimeout(() => {
+    try { localStorage.setItem('msp-autosave', JSON.stringify({ show: S.show, filePath: S.filePath })); } catch { /* */ }
+  }, 500);
+}
+
+function undo() {
+  if (!S.undo.length) return;
+  S.redo.push(snapshot());
+  S.show = JSON.parse(S.undo.pop());
+  S.sceneCache.clear();
+  markDirty(); renderAll();
+  toast('Undo');
+}
+function redo() {
+  if (!S.redo.length) return;
+  S.undo.push(snapshot());
+  S.show = JSON.parse(S.redo.pop());
+  S.sceneCache.clear();
+  markDirty(); renderAll();
+  toast('Redo');
+}
+
+function updateTitle() {
+  const name = S.filePath ? stripExt(basename(S.filePath)) : 'Untitled show';
+  document.title = `${name}${S.dirty ? ' •' : ''} — MSP Show`;
+  $('#showname').textContent = `${name}${S.dirty ? ' (edited)' : ''}`;
+}
+
+function nextCueNumber() {
+  let max = 0;
+  for (const c of cues()) { const n = parseFloat(c.number); if (!isNaN(n) && n > max) max = n; }
+  return String(Math.floor(max) + 1);
+}
+
+// ---------------------------------------------------------------- cue creation
+
+async function addAudioFiles(paths) {
+  if (!paths.length) return;
+  const created = [];
+  mutate(() => {
+    let insertAt = S.selectedCueId ? cueIndex(S.selectedCueId) + 1 : cues().length;
+    for (const p of paths) {
+      const cue = {
+        id: uid('cue'), number: nextCueNumber(), name: stripExt(basename(p)), type: 'audio', file: p,
+        volumeDb: 0, fadeIn: 0, startAt: 0, endAt: 0, follow: 'none', duration: 0,
+        timecode: { enabled: true, start: defaultTcStart() }, events: [],
+      };
+      cues().splice(insertAt++, 0, cue);
+      created.push(cue);
+    }
+    S.selectedCueId = created[0].id;
+    S.standbyEnd = false;
+  });
+  for (const c of created) ensureLoaded(c);
+}
+
+function defaultTcStart() {
+  // Each new song gets the next hour: 01:00:00:00, 02:00:00:00, ...
+  const used = cues().filter((c) => c.type === 'audio').length;
+  const h = Math.min(23, used + 1);
+  return `${String(h).padStart(2, '0')}:00:00:00`;
+}
+
+function addLightCue() {
+  mutate(() => {
+    const cue = {
+      id: uid('cue'), number: nextCueNumber(), name: 'Lights', type: 'light',
+      sceneId: S.show.scenes[0] ? S.show.scenes[0].id : '__blackout',
+      fade: S.show.settings.defaultFade, follow: 'none',
+    };
+    if (cue.sceneId !== '__blackout') cue.name = sceneInfo(cue.sceneId).name;
+    const at = S.selectedCueId ? cueIndex(S.selectedCueId) + 1 : cues().length;
+    cues().splice(at, 0, cue);
+    S.selectedCueId = cue.id; S.standbyEnd = false;
+  });
+}
+
+function addStopCue() {
+  mutate(() => {
+    const cue = { id: uid('cue'), number: nextCueNumber(), name: 'Stop all audio', type: 'stop', fade: S.show.settings.stopFade, follow: 'none' };
+    const at = S.selectedCueId ? cueIndex(S.selectedCueId) + 1 : cues().length;
+    cues().splice(at, 0, cue);
+    S.selectedCueId = cue.id; S.standbyEnd = false;
+  });
+}
+
+function deleteSelectedCue() {
+  const c = selectedCue();
+  if (!c) return;
+  const run = S.runs.get(c.id);
+  if (run) audio.stop(run, 0);
+  const i = cueIndex(c.id);
+  mutate(() => {
+    cues().splice(i, 1);
+    const n = cues()[Math.min(i, cues().length - 1)];
+    S.selectedCueId = n ? n.id : null;
+  });
+}
+
+function moveSelectedCue(dir) {
+  const i = cueIndex(S.selectedCueId);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= cues().length) return;
+  mutate(() => { const [c] = cues().splice(i, 1); cues().splice(j, 0, c); });
+}
+
+// ---------------------------------------------------------------- audio loading
+
+async function ensureLoaded(cue) {
+  if (!cue || cue.type !== 'audio' || !cue.file) return null;
+  if (audio.buffers.has(cue.file)) return audio.buffers.get(cue.file);
+  S.loadingCues.add(cue.id);
+  renderCueListStatus();
+  try {
+    const exists = await window.msp.fileExists(cue.file);
+    if (!exists) { S.missing.add(cue.file); throw new Error(`File not found: ${cue.file}`); }
+    S.missing.delete(cue.file);
+    const entry = await audio.load(cue.file);
+    if (Math.abs((cue.duration || 0) - entry.buffer.duration) > 0.01) {
+      cue.duration = entry.buffer.duration; // not an undoable edit
+      markDirty();
+    }
+    return entry;
+  } catch (e) {
+    console.error(e);
+    toast(e.message || String(e), 'error');
+    return null;
+  } finally {
+    S.loadingCues.delete(cue.id);
+    renderCueList();
+    if (S.selectedCueId === cue.id) renderTimelinePanel();
+  }
+}
+
+// Keep the selected cue and the next two audio cues decoded so GO is instant.
+function preloadAround() {
+  const i = Math.max(0, cueIndex(S.selectedCueId));
+  const keep = new Set();
+  let n = 0;
+  for (let j = i; j < cues().length && n < 3; j++) {
+    const c = cues()[j];
+    if (c.type === 'audio' && c.file) { keep.add(c.file); ensureLoaded(c); n++; }
+  }
+  for (const r of S.runs.values()) { const c = cueById(r.cueId); if (c) keep.add(c.file); }
+  audio.evict(keep, 6);
+}
+
+// ---------------------------------------------------------------- playback
+
+async function go() {
+  const c = selectedCue();
+  if (!c || S.standbyEnd) return;
+  const i = cueIndex(c.id);
+  const next = cues()[i + 1];
+  if (next) S.selectedCueId = next.id;
+  else S.standbyEnd = true; // don't re-fire the last cue on a second GO
+  renderAll();
+  await fireCue(c);
+}
+
+async function fireCue(c, fromPos) {
+  if (c.type === 'audio') {
+    const entry = await ensureLoaded(c);
+    if (!entry) return;
+    const existing = S.runs.get(c.id);
+    if (existing) audio.stop(existing, 0);
+    const from = fromPos != null ? fromPos : (c.startAt || 0);
+    const run = audio.start(c, entry, from, onRunEnded);
+    S.runs.set(c.id, run);
+    if ((c.events || []).length) {
+      S.lightSource = { type: 'timeline', cueId: c.id, base: Float32Array.from(S.look) };
+    }
+    renderCueList();
+  } else if (c.type === 'light') {
+    S.lightSource = {
+      type: 'fade', from: Float32Array.from(S.look), target: targetFor(c.sceneId, scenesById(), S.show.fixtures),
+      start: performance.now() / 1000, dur: Math.max(0, Number(c.fade) || 0), cueId: c.id,
+    };
+    flash(c.id);
+  } else if (c.type === 'stop') {
+    stopAll(Math.max(0, Number(c.fade) || 0));
+    flash(c.id);
+  }
+  if (c.follow === 'continue') {
+    const nxt = cues()[cueIndex(c.id) + 1];
+    if (nxt) {
+      if (S.selectedCueId === nxt.id) S.selectedCueId = (cues()[cueIndex(nxt.id) + 1] || nxt).id;
+      await fireCue(nxt);
+    }
+  } else if (c.follow === 'follow' && c.type !== 'audio') {
+    // Light/stop cues "follow" once their fade completes.
+    setTimeout(() => {
+      const nxt = cues()[cueIndex(c.id) + 1];
+      if (nxt) { if (S.selectedCueId === nxt.id) S.selectedCueId = (cues()[cueIndex(nxt.id) + 1] || nxt).id; fireCue(nxt); }
+    }, Math.max(0, Number(c.fade) || 0) * 1000);
+  }
+}
+
+const flashing = new Map();
+function flash(cueId) {
+  flashing.set(cueId, performance.now());
+  renderCueListStatus();
+  setTimeout(() => { flashing.delete(cueId); renderCueListStatus(); }, 1500);
+}
+
+function onRunEnded(run, why) {
+  if (S.runs.get(run.cueId) !== run) return;
+  S.runs.delete(run.cueId);
+  if (S.lightSource.type === 'timeline' && S.lightSource.cueId === run.cueId) S.lightSource = { type: 'static' };
+  renderCueList();
+  const c = cueById(run.cueId);
+  if (why === 'ended' && c && c.follow === 'follow') {
+    const nxt = cues()[cueIndex(c.id) + 1];
+    if (nxt) {
+      if (S.selectedCueId === nxt.id) S.selectedCueId = (cues()[cueIndex(nxt.id) + 1] || nxt).id;
+      fireCue(nxt);
+    }
+  }
+}
+
+function stopAll(fade) {
+  for (const run of [...S.runs.values()]) audio.stop(run, fade);
+}
+
+function panic() {
+  stopAll(0.3);
+  if (S.lightSource.type === 'fade') S.lightSource = { type: 'static' };
+  toast('Panic: all audio stopped');
+}
+
+function togglePauseAll() {
+  const runs = [...S.runs.values()];
+  if (!runs.length) return;
+  const anyPlaying = runs.some((r) => !r.paused);
+  for (const r of runs) anyPlaying ? audio.pause(r) : audio.resume(r);
+  renderCueList();
+}
+
+function setBlackout(on) {
+  S.blackout = on;
+  $('#blackout-btn').classList.toggle('active', on);
+}
+
+// ---------------------------------------------------------------- lighting tick (runs even when hidden)
+
+function computeLook() {
+  const src = S.lightSource;
+  if (src.type === 'fade') {
+    const el = performance.now() / 1000 - src.start;
+    S.look = fadeLook(src.from, src.target, el, src.dur);
+    if (el >= src.dur) S.lightSource = { type: 'static' };
+  } else if (src.type === 'timeline') {
+    const run = S.runs.get(src.cueId);
+    const c = cueById(src.cueId);
+    if (run && c) S.look = timelineLook(src.base, c.events || [], audio.position(run), scenesById(), S.show.fixtures, S.sceneCache);
+  } else if (src.type === 'preview') {
+    const c = cueById(src.cueId);
+    if (c) S.look = timelineLook(src.base, c.events || [], S.cursor.get(c.id) || 0, scenesById(), S.show.fixtures, S.sceneCache);
+  }
+  let out = S.look;
+  // Scene editor "live" overlays the scene being edited at full.
+  if (S.sceneLive && S.selectedSceneId && $('#tab-scenes').classList.contains('active')) {
+    out = applyTarget(Float32Array.from(S.look), targetFor(S.selectedSceneId, scenesById(), S.show.fixtures), 1);
+  }
+  return finalizeFrame(out, S.show.fixtures, S.master, S.blackout);
+}
+
+let lastSent = 0;
+function lightingTick() {
+  const frame = computeLook();
+  let changed = false;
+  for (let i = 0; i < 512; i++) if (frame[i] !== S.lastFrame[i]) { changed = true; break; }
+  const now = performance.now();
+  if (changed || now - lastSent > 500) {
+    window.msp.sendDmxFrame(frame);
+    S.lastFrame = frame;
+    lastSent = now;
+  }
+}
+
+// ---------------------------------------------------------------- UI: cue list
+
+function cueDuration(c) {
+  if (c.type !== 'audio') return c.fade ? `${c.fade}s fade` : '';
+  const d = c.duration || 0;
+  if (!d) return '';
+  const end = c.endAt && c.endAt > 0 ? Math.min(c.endAt, d) : d;
+  return formatTime(end - (c.startAt || 0), false);
+}
+
+function renderCueList() {
+  const tb = $('#cuelist tbody');
+  tb.innerHTML = cues().map((c) => {
+    const sel = c.id === S.selectedCueId;
+    const missing = c.type === 'audio' && S.missing.has(c.file);
+    const typeLabel = { audio: 'Audio', light: 'Light', stop: 'Stop' }[c.type];
+    const extra = c.type === 'light' ? `<span class="chip" style="background:${sceneInfo(c.sceneId).color};color:${textOn(sceneInfo(c.sceneId).color)}">${esc(sceneInfo(c.sceneId).name)}</span>`
+      : c.type === 'audio' && (c.events || []).length ? `<span class="chip lt">${c.events.length} light${c.events.length === 1 ? '' : 's'}</span>` : '';
+    return `<tr data-id="${c.id}" class="${sel ? 'sel' : ''} ${missing ? 'missing' : ''} t-${c.type}">
+      <td class="c-sb">${sel ? '▶' : ''}</td>
+      <td class="c-num">${esc(c.number)}</td>
+      <td class="c-name">${esc(c.name)} ${extra} ${missing ? '<span class="warn">file missing</span>' : ''}</td>
+      <td class="c-type">${typeLabel}</td>
+      <td class="c-dur">${cueDuration(c)}</td>
+      <td class="c-follow">${{ none: '', continue: '↓ with next', follow: '↓ after' }[c.follow || 'none']}</td>
+      <td class="c-state"><div class="prog"><div class="bar"></div><span class="ptxt"></span></div></td>
+    </tr>`;
+  }).join('');
+  $('#drop-hint').style.display = cues().length ? 'none' : 'block';
+  const sc = selectedCue();
+  $('#standby-name').textContent = sc && !S.standbyEnd ? `${sc.number}  ${sc.name}` : '— end of list —';
+  renderCueListStatus();
+  const selRow = $(`#cuelist tr.sel`);
+  if (selRow) selRow.scrollIntoView({ block: 'nearest' });
+}
+
+function renderCueListStatus() {
+  for (const tr of $$('#cuelist tbody tr')) {
+    const id = tr.dataset.id;
+    const run = S.runs.get(id);
+    const bar = $('.bar', tr), txt = $('.ptxt', tr);
+    tr.classList.toggle('running', !!run);
+    tr.classList.toggle('flash', flashing.has(id));
+    if (run) {
+      const pos = audio.position(run);
+      const c = cueById(id);
+      const st = c.startAt || 0;
+      const frac = (pos - st) / Math.max(0.01, run.end - st);
+      bar.style.width = `${Math.max(0, Math.min(1, frac)) * 100}%`;
+      txt.textContent = `${run.paused ? '❚❚ ' : ''}${formatTime(pos, false)} / -${formatTime(run.end - pos, false)}`;
+    } else if (S.loadingCues.has(id)) {
+      bar.style.width = '0'; txt.textContent = 'loading…';
+    } else { bar.style.width = '0'; txt.textContent = flashing.has(id) ? 'fired' : ''; }
+  }
+}
+
+// ---------------------------------------------------------------- UI: inspector
+
+function renderInspector() {
+  const el = $('#inspector');
+  const c = selectedCue();
+  if (!c) { el.innerHTML = '<div class="empty">Select a cue</div>'; return; }
+  const followSel = `<label>Then <select data-f="follow">
+      <option value="none" ${c.follow === 'none' ? 'selected' : ''}>Wait for GO</option>
+      <option value="continue" ${c.follow === 'continue' ? 'selected' : ''}>Auto-continue (fire next with this)</option>
+      <option value="follow" ${c.follow === 'follow' ? 'selected' : ''}>Auto-follow (fire next when this ends)</option>
+    </select></label>`;
+  let body = '';
+  if (c.type === 'audio') {
+    const rate = S.show.settings.audio.ltcRate;
+    const tcOk = parseTimecode(c.timecode?.start, rate) != null;
+    body = `
+      <div class="file">${esc(c.file)} <button data-act="reveal" class="link">Show in Finder</button> <button data-act="relink" class="link">Replace file…</button></div>
+      <div class="grid">
+        <label>Volume <input data-f="volumeDb" type="number" step="0.5" min="-60" max="12" value="${c.volumeDb}" class="num" /> dB</label>
+        <label>Fade in <input data-f="fadeIn" type="number" step="0.1" min="0" value="${c.fadeIn}" class="num" /> s</label>
+        <label>Start at <input data-f="startAt" data-time type="text" value="${formatTime(c.startAt)}" class="tm" /></label>
+        <label>End at <input data-f="endAt" data-time type="text" value="${c.endAt ? formatTime(c.endAt) : ''}" placeholder="end" class="tm" /></label>
+      </div>
+      <div class="grid">
+        <label><input data-f="timecode.enabled" type="checkbox" ${c.timecode?.enabled ? 'checked' : ''}/> Send SMPTE LTC</label>
+        <label>TC at file start <input data-f="timecode.start" type="text" value="${esc(c.timecode?.start || '')}" class="tc ${tcOk ? '' : 'bad'}" /></label>
+        <span class="muted">${audio.ltcEnabled ? `LTC on output ${S.show.settings.audio.ltcCh}, ${LTC_RATES[rate].label}` : 'LTC output is off (Settings)'}</span>
+      </div>`;
+  } else if (c.type === 'light') {
+    body = `<div class="grid">
+        <label>Look <select data-f="sceneId">${sceneOptions(c.sceneId)}</select></label>
+        <label>Fade <input data-f="fade" type="number" step="0.1" min="0" value="${c.fade}" class="num" /> s</label>
+      </div>
+      <p class="muted">Fades the stage to this look. It takes over from any song timeline that is running.</p>`;
+  } else if (c.type === 'stop') {
+    body = `<div class="grid"><label>Fade out <input data-f="fade" type="number" step="0.1" min="0" value="${c.fade}" class="num" /> s</label></div>
+      <p class="muted">Fades out and stops all playing audio. Lights hold.</p>`;
+  }
+  el.innerHTML = `
+    <div class="insp-head">
+      <input data-f="number" class="cnum" value="${esc(c.number)}" title="Cue number" />
+      <input data-f="name" class="cname" value="${esc(c.name)}" />
+    </div>
+    ${body}
+    <div class="grid">${followSel}</div>`;
+}
+
+function sceneOptions(selected, withBlackout = true) {
+  const opts = S.show.scenes.map((s, i) => `<option value="${s.id}" ${s.id === selected ? 'selected' : ''}>${i < 9 ? `${i + 1}. ` : ''}${esc(s.name)}</option>`);
+  if (withBlackout) opts.push(`<option value="__blackout" ${selected === '__blackout' ? 'selected' : ''}>Blackout</option>`);
+  return opts.join('');
+}
+
+function setPath(obj, path, value) {
+  const parts = path.split('.');
+  let o = obj;
+  for (let i = 0; i < parts.length - 1; i++) { o[parts[i]] = o[parts[i]] || {}; o = o[parts[i]]; }
+  o[parts[parts.length - 1]] = value;
+}
+
+function onInspectorChange(e) {
+  const t = e.target;
+  const f = t.dataset.f;
+  const c = selectedCue();
+  if (!f || !c) return;
+  let v;
+  if (t.type === 'checkbox') v = t.checked;
+  else if (t.dataset.time !== undefined) {
+    v = t.value.trim() === '' ? 0 : parseTime(t.value);
+    if (isNaN(v)) { toast('Use m:ss.xx or seconds', 'error'); renderInspector(); return; }
+  } else if (t.type === 'number') v = Number(t.value);
+  else v = t.value;
+  mutate(() => {
+    setPath(c, f, v);
+    if (f === 'sceneId' && c.type === 'light' && (c.name === 'Lights' || S.show.scenes.some((s) => s.name === c.name) || c.name === 'Blackout')) {
+      c.name = sceneInfo(v).name;
+    }
+  });
+  const run = S.runs.get(c.id);
+  if (run && f === 'volumeDb') audio.setVolume(run, v);
+}
+
+// ---------------------------------------------------------------- UI: timeline panel
+
+function renderTimelinePanel() {
+  const c = selectedCue();
+  const panel = $('#timeline-panel');
+  const isAudio = c && c.type === 'audio';
+  panel.classList.toggle('disabled', !isAudio);
+  if (!S.tlScene || (S.tlScene !== '__blackout' && !S.show.scenes.some((s) => s.id === S.tlScene))) {
+    S.tlScene = S.show.scenes[0] ? S.show.scenes[0].id : '__blackout';
+  }
+  $('#tl-scene').innerHTML = sceneOptions(S.tlScene);
+  if (!isAudio) {
+    $('#tl-title').textContent = 'Lighting timeline';
+    timeline.setCue({ peaks: null, duration: 0, events: [] });
+    $('#tl-events tbody').innerHTML = '';
+    return;
+  }
+  $('#tl-title').textContent = `Lighting timeline: ${c.number} ${c.name}`;
+  const peaks = audio.peaks.get(c.file);
+  const sameCue = timeline._cueId === c.id;
+  timeline._cueId = c.id;
+  timeline.selectedId = S.selectedEventId;
+  timeline.cursor = S.cursor.get(c.id) || 0;
+  timeline.setCue({
+    peaks, duration: (peaks && peaks.duration) || c.duration || 0, events: c.events || [],
+    sceneInfo, startAt: c.startAt, endAt: c.endAt, keepView: sameCue,
+  });
+  renderEventTable();
+}
+
+function renderEventTable() {
+  const c = selectedCue();
+  if (!c || c.type !== 'audio') return;
+  const evs = [...(c.events || [])].sort((a, b) => a.time - b.time);
+  $('#tl-events tbody').innerHTML = evs.map((ev) => {
+    const info = sceneInfo(ev.sceneId);
+    return `<tr data-ev="${ev.id}" class="${ev.id === S.selectedEventId ? 'sel' : ''}">
+      <td><input data-ef="time" value="${formatTime(ev.time)}" class="tm" /></td>
+      <td><span class="swatch" style="background:${info.color}"></span><select data-ef="sceneId">${sceneOptions(ev.sceneId)}</select></td>
+      <td><input data-ef="fade" type="number" min="0" step="0.1" value="${ev.fade}" class="num" /></td>
+      <td><button data-act="del-ev" class="link">Delete</button> <button data-act="jump-ev" class="link">Go to</button></td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="4" class="muted">No lighting yet. Pick a look and double-click the waveform, press M, or arm ● Rec and hit 1-9 while the song plays.</td></tr>';
+}
+
+function addEventAt(time, sceneId) {
+  const c = selectedCue();
+  if (!c || c.type !== 'audio') return;
+  if (!S.show.scenes.length && sceneId !== '__blackout') { toast('Create a look in the Scenes tab first', 'error'); return; }
+  const sid = sceneId || S.tlScene || S.show.scenes[0].id;
+  const fade = Math.max(0, Number($('#tl-fade').value) || 0);
+  const ev = { id: uid('ev'), time: Math.round(time * 100) / 100, sceneId: sid, fade };
+  mutate(() => { c.events = c.events || []; c.events.push(ev); S.selectedEventId = ev.id; }, { render: false });
+  renderTimelinePanel(); renderCueList();
+  if (S.lightSource.type !== 'timeline' && S.runs.get(c.id)) {
+    S.lightSource = { type: 'timeline', cueId: c.id, base: Float32Array.from(S.look) };
+  }
+}
+
+function currentTimeForCue(c) {
+  const run = S.runs.get(c.id);
+  return run ? audio.position(run) : (S.cursor.get(c.id) || 0);
+}
+
+function deleteEvent(id) {
+  const c = selectedCue();
+  if (!c) return;
+  mutate(() => { c.events = (c.events || []).filter((e) => e.id !== id); if (S.selectedEventId === id) S.selectedEventId = null; }, { render: false });
+  renderTimelinePanel(); renderCueList();
+}
+
+function setPreview(on) {
+  S.preview = on;
+  $('#tl-preview').checked = on;
+  const c = selectedCue();
+  if (on && c && c.type === 'audio' && !S.runs.size) {
+    S.lightSource = { type: 'preview', cueId: c.id, base: new Float32Array(512) };
+  } else if (!on && S.lightSource.type === 'preview') {
+    S.lightSource = { type: 'static' };
+  }
+}
+
+// ---------------------------------------------------------------- UI: scenes
+
+function renderScenes() {
+  const list = $('#scene-list');
+  list.innerHTML = S.show.scenes.map((s, i) => `<li data-id="${s.id}" class="${s.id === S.selectedSceneId ? 'sel' : ''}">
+      <span class="swatch" style="background:${s.color}"></span>
+      <span class="key">${i < 9 ? i + 1 : ''}</span>${esc(s.name)}
+    </li>`).join('') || '<li class="muted">No looks yet</li>';
+  renderSceneEditor();
+}
+
+function renderSceneEditor() {
+  const el = $('#scene-editor');
+  const sc = S.show.scenes.find((s) => s.id === S.selectedSceneId);
+  if (!sc) { el.innerHTML = '<div class="empty">Create or select a look on the left.</div>'; return; }
+  if (!S.show.fixtures.length) {
+    el.innerHTML = `<div class="empty">Patch some fixtures first (Patch tab), then build looks here.</div>`;
+    return;
+  }
+  const quick = [['Red', '#ff0000'], ['Orange', '#ff7a00'], ['Yellow', '#ffd000'], ['Green', '#00ff00'], ['Cyan', '#00ffff'], ['Blue', '#0000ff'], ['Magenta', '#ff00ff'], ['White', '#ffffff']];
+  const allSel = S.show.fixtures.every((f) => S.selectedFixtures.has(f.id));
+  el.innerHTML = `
+    <div class="scene-head">
+      <input id="scene-name" value="${esc(sc.name)}" class="cname" />
+      <input id="scene-color" type="color" value="${sc.color}" title="Look colour on the timeline" />
+      <label class="live ${S.sceneLive ? 'on' : ''}"><input type="checkbox" id="scene-live" ${S.sceneLive ? 'checked' : ''}/> Live on stage</label>
+      <button id="scene-clear">Clear look</button>
+    </div>
+    <div class="scene-tools">
+      <label><input type="checkbox" id="fx-all" ${allSel ? 'checked' : ''}/> Select all</label>
+      <span class="muted">Selected fixtures:</span>
+      ${quick.map(([n, c]) => `<button class="qc" data-color="${c}" title="${n}" style="background:${c}"></button>`).join('')}
+      <label>Intensity <input type="range" id="sel-int" min="0" max="255" value="255" /></label>
+      <button id="sel-full">Full</button><button id="sel-off">Off</button><button id="sel-release">Remove from look</button>
+    </div>
+    <div class="muted small">Faders you touch become part of the look. Grey faders aren't in the look, so those channels keep their previous level. Click a value to remove it. With several fixtures selected, moving one fader moves the same channel on all of them.</div>
+    <div id="fixture-cards">
+      ${S.show.fixtures.map((fx) => fixtureCard(fx, sc)).join('')}
+    </div>`;
+}
+
+function fixtureCard(fx, sc) {
+  const chs = fixtureChannels(fx);
+  const vals = (sc.values && sc.values[fx.id]) || {};
+  const ri = chs.findIndex((n) => /^red$/i.test(n)), gi = chs.findIndex((n) => /^green$/i.test(n)), bi = chs.findIndex((n) => /^blue$/i.test(n));
+  const hasRgb = ri >= 0 && gi >= 0 && bi >= 0;
+  const hex = hasRgb ? `#${[ri, gi, bi].map((i) => (vals[i] ?? 0).toString(16).padStart(2, '0')).join('')}` : '';
+  const sel = S.selectedFixtures.has(fx.id);
+  return `<div class="fx-card ${sel ? 'sel' : ''}" data-fx="${fx.id}">
+    <div class="fx-head">
+      <label><input type="checkbox" class="fx-sel" ${sel ? 'checked' : ''}/> <b>${esc(fx.name)}</b></label>
+      <span class="muted">@${fx.address}</span>
+      ${hasRgb ? `<input type="color" class="fx-color" value="${hex}" title="Set colour" />` : ''}
+    </div>
+    <div class="faders">
+      ${chs.map((n, i) => {
+        const inc = vals[i] !== undefined;
+        return `<div class="fader ${inc ? 'inc' : ''}">
+          <span class="fval" data-ch="${i}" title="${inc ? 'Click to remove from look' : 'Not in look'}">${inc ? vals[i] : '–'}</span>
+          <input type="range" orient="vertical" min="0" max="255" value="${vals[i] ?? 0}" data-ch="${i}" />
+          <span class="fname" title="${esc(n)}">${esc(n)}</span>
+        </div>`;
+      }).join('')}
+    </div>
+  </div>`;
+}
+
+// Set channel `ci` (by name match) on the fixture and, if it's selected, all selected fixtures.
+function setSceneChannel(sc, fx, ci, value, opts = {}) {
+  const name = fixtureChannels(fx)[ci];
+  const targets = S.selectedFixtures.has(fx.id) && !opts.only ? S.show.fixtures.filter((f) => S.selectedFixtures.has(f.id)) : [fx];
+  for (const t of targets) {
+    const idx = t === fx ? ci : fixtureChannels(t).findIndex((n) => n.toLowerCase() === name.toLowerCase());
+    if (idx < 0) continue;
+    sc.values = sc.values || {};
+    sc.values[t.id] = sc.values[t.id] || {};
+    if (value === null) delete sc.values[t.id][idx];
+    else sc.values[t.id][idx] = value;
+  }
+}
+
+function applyColorToFixtures(sc, fxList, hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  for (const fx of fxList) {
+    const chs = fixtureChannels(fx);
+    sc.values = sc.values || {};
+    const v = (sc.values[fx.id] = sc.values[fx.id] || {});
+    const set = (re, val) => { const i = chs.findIndex((c) => re.test(c)); if (i >= 0) v[i] = val; };
+    const isWhite = rgb[0] === 255 && rgb[1] === 255 && rgb[2] === 255;
+    const hasW = chs.some((c) => /^white$/i.test(c));
+    if (isWhite && hasW) { set(/^red$/i, 0); set(/^green$/i, 0); set(/^blue$/i, 0); set(/^white$/i, 255); }
+    else { set(/^red$/i, rgb[0]); set(/^green$/i, rgb[1]); set(/^blue$/i, rgb[2]); if (hasW) set(/^white$/i, 0); }
+    if (chs.some((c) => /^(dimmer|intensity)$/i.test(c)) && v[chs.findIndex((c) => /^(dimmer|intensity)$/i.test(c))] === undefined) set(/^(dimmer|intensity)$/i, 255);
+  }
+}
+
+function setIntensity(sc, fxList, val) {
+  for (const fx of fxList) {
+    const chs = fixtureChannels(fx);
+    sc.values = sc.values || {};
+    const v = (sc.values[fx.id] = sc.values[fx.id] || {});
+    const di = chs.findIndex((c) => /^(dimmer|intensity)$/i.test(c));
+    if (di >= 0) v[di] = val;
+    else chs.forEach((c, i) => { if (/^(red|green|blue|white|amber|uv)$/i.test(c)) v[i] = val; });
+  }
+}
+
+// ---------------------------------------------------------------- UI: patch
+
+function renderPatch() {
+  const el = $('#patch-panel');
+  const conflicts = patchConflicts(S.show.fixtures);
+  el.innerHTML = `
+    <h3>Add fixtures</h3>
+    <div class="grid add-fx">
+      <label>Name <input id="fx-name" value="Par" /></label>
+      <label>Type <select id="fx-profile">${Object.entries(PROFILES).map(([k, p]) => `<option value="${k}">${esc(p.name)}${k !== 'custom' ? ` (${p.channels.length}ch)` : ''}</option>`).join('')}</select></label>
+      <label id="fx-custom-wrap" style="display:none">Channels (comma separated) <input id="fx-custom" placeholder="Dimmer, Red, Green, Blue, Strobe" size="36" /></label>
+      <label>How many <input id="fx-count" type="number" min="1" max="64" value="4" class="num" /></label>
+      <label>Start address <input id="fx-addr" type="number" min="1" max="512" value="${nextFreeAddress(S.show.fixtures, 4)}" class="num" /></label>
+      <button id="fx-add" class="primary">Add</button>
+    </div>
+    ${conflicts.length ? `<div class="banner error">Address clash: ${conflicts.map(([a, b]) => `${esc(a)} / ${esc(b)}`).join(', ')}</div>` : ''}
+    <h3>Patch (universe 1)</h3>
+    <table class="patch">
+      <thead><tr><th>Name</th><th>Type</th><th>Address</th><th>Uses</th><th>Channels</th><th></th></tr></thead>
+      <tbody>
+      ${S.show.fixtures.map((fx) => `<tr data-fx="${fx.id}">
+        <td><input data-pf="name" value="${esc(fx.name)}" /></td>
+        <td>${esc(PROFILES[fx.profile]?.name || fx.profile)}</td>
+        <td><input data-pf="address" type="number" min="1" max="512" value="${fx.address}" class="num" /></td>
+        <td>${fx.address}–${fx.address + fixtureFootprint(fx) - 1}</td>
+        <td class="muted">${fixtureChannels(fx).map(esc).join(', ')}</td>
+        <td><button data-act="del-fx" class="link">Remove</button></td>
+      </tr>`).join('') || '<tr><td colspan="6" class="muted">No fixtures patched</td></tr>'}
+      </tbody>
+    </table>`;
+}
+
+// ---------------------------------------------------------------- UI: settings
+
+async function renderSettings() {
+  const el = $('#settings-panel');
+  const o = S.show.settings.output;
+  const a = S.show.settings.audio;
+  const [ports, devices] = await Promise.all([window.msp.listSerialPorts(), AudioEngine.listOutputDevices()]);
+  const max = audio.maxChannels;
+  const chOpts = (sel, withOff) => (withOff ? [`<option value="0" ${!Number(sel) ? 'selected' : ''}>Off</option>`] : [])
+    .concat(Array.from({ length: max }, (_, i) => `<option value="${i + 1}" ${Number(sel) === i + 1 ? 'selected' : ''}>${i + 1}</option>`)).join('');
+  el.innerHTML = `
+    <div class="settings-cols">
+    <div>
+      <h3>DMX output</h3>
+      <div class="grid col">
+        <label>Interface <select id="out-type">
+          <option value="none" ${o.type === 'none' ? 'selected' : ''}>None</option>
+          <option value="enttec" ${o.type === 'enttec' ? 'selected' : ''}>USB: DMXking ultraDMX / Enttec DMX USB Pro</option>
+          <option value="artnet" ${o.type === 'artnet' ? 'selected' : ''}>Network: Art-Net (DMXking eDMX etc.)</option>
+          <option value="sacn" ${o.type === 'sacn' ? 'selected' : ''}>Network: sACN / E1.31</option>
+        </select></label>
+        <div id="out-enttec" class="${o.type === 'enttec' ? '' : 'hidden'}">
+          <label>USB port <select id="out-serial">
+            <option value="">— choose —</option>
+            ${ports.map((p) => `<option value="${esc(p.path)}" ${p.path === o.serialPath ? 'selected' : ''}>${esc(p.path)}${p.manufacturer ? ` (${esc(p.manufacturer)})` : ''}${p.likelyEnttec ? ' ★' : ''}</option>`).join('')}
+          </select></label> <button id="out-rescan" class="link">Rescan</button>
+          <p class="muted small">Use the <b>cu.usbserial-…</b> port. ★ marks FTDI-based devices such as the ultraDMX Micro / Pro and Enttec Pro.</p>
+        </div>
+        <div id="out-net" class="${o.type === 'artnet' || o.type === 'sacn' ? '' : 'hidden'}">
+          <label>Destination IP <input id="out-host" value="${esc(o.host || '')}" placeholder="${o.type === 'sacn' ? 'blank = multicast' : '255.255.255.255 or node IP'}" /></label>
+          <label>Universe <input id="out-univ" type="number" min="0" max="32767" value="${o.universe}" class="num" /></label>
+          <p class="muted small">Art-Net universes start at 0, sACN at 1. A unicast IP to your node is best.</p>
+        </div>
+        <div><button id="out-connect" class="primary">Connect</button> <span id="out-msg" class="muted"></span></div>
+      </div>
+
+      <h3>DMX monitor</h3>
+      <div id="dmx-monitor"></div>
+    </div>
+    <div>
+      <h3>Audio output</h3>
+      <div class="grid col">
+        <label>Device <select id="au-device">
+          <option value="">System default</option>
+          ${devices.map((d) => `<option value="${esc(d.id)}" ${d.id === a.deviceId ? 'selected' : ''}>${esc(d.label)}</option>`).join('')}
+        </select></label>
+        <span class="muted small">This device has ${max} output channel${max === 1 ? '' : 's'}.</span>
+        <label>Music on outputs <select id="au-music">${chOpts(a.musicCh, false)}</select> + next</label>
+      </div>
+      <h3>SMPTE timecode (LTC)</h3>
+      <div class="grid col">
+        <label>LTC on output <select id="au-ltc">${chOpts(a.ltcCh, true)}</select></label>
+        <label>Frame rate <select id="au-rate">${Object.entries(LTC_RATES).map(([k, r]) => `<option value="${k}" ${k === a.ltcRate ? 'selected' : ''}>${r.label}</option>`).join('')}</select></label>
+        <label>Level <input id="au-ltclevel" type="number" min="-40" max="0" step="1" value="${a.ltcLevelDb}" class="num" /> dBFS</label>
+        <p class="muted small">Each audio cue sends LTC that is sample-locked to the song. Set each cue's start timecode in its inspector. Keep LTC on its own output, never on the PA.</p>
+      </div>
+      <h3>Defaults</h3>
+      <div class="grid col">
+        <label>New look fade <input id="def-fade" type="number" min="0" step="0.1" value="${S.show.settings.defaultFade}" class="num" /> s</label>
+        <label>Stop cue fade <input id="def-stop" type="number" min="0" step="0.1" value="${S.show.settings.stopFade}" class="num" /> s</label>
+      </div>
+      <h3>Keyboard</h3>
+      <table class="keys">
+        <tr><td>Space</td><td>GO</td></tr><tr><td>Esc</td><td>Panic</td></tr><tr><td>P</td><td>Pause / resume all</td></tr>
+        <tr><td>.</td><td>Fade out all audio</td></tr><tr><td>B</td><td>Blackout</td></tr><tr><td>↑ ↓</td><td>Move standby</td></tr>
+        <tr><td>M</td><td>Add look at playhead</td></tr><tr><td>R</td><td>Arm record, then 1-9 drop looks</td></tr>
+        <tr><td>← →</td><td>Nudge selected marker (⇧ = 1s)</td></tr><tr><td>⌫</td><td>Delete marker or cue</td></tr><tr><td>⌘Z / ⇧⌘Z</td><td>Undo / redo</td></tr>
+      </table>
+    </div>
+    </div>`;
+  updateOutStatus();
+  buildMonitor();
+}
+
+function buildMonitor() {
+  const m = $('#dmx-monitor');
+  if (!m) return;
+  m.innerHTML = Array.from({ length: 512 }, (_, i) => `<div class="cell"><span class="a">${i + 1}</span><span class="v"></span></div>`).join('');
+}
+
+function updateMonitor() {
+  const m = $('#dmx-monitor');
+  if (!m || !$('#tab-settings').classList.contains('active')) return;
+  const cells = m.children;
+  for (let i = 0; i < 512; i++) {
+    const v = S.lastFrame[i];
+    const cell = cells[i];
+    const vs = cell.lastChild;
+    const txt = v ? String(v) : '';
+    if (vs.textContent !== txt) { vs.textContent = txt; cell.style.background = v ? `rgba(95,168,211,${0.15 + (v / 255) * 0.6})` : ''; }
+  }
+}
+
+async function connectOutput() {
+  const o = S.show.settings.output;
+  $('#out-msg') && ($('#out-msg').textContent = 'Connecting…');
+  const st = await window.msp.configureDmx(o);
+  S.dmxStatus = st;
+  updateOutStatus();
+  if (st.error) toast(`DMX: ${st.error}`, 'error');
+  return st;
+}
+
+function updateOutStatus() {
+  const st = S.dmxStatus;
+  const o = S.show.settings.output;
+  const dot = $('#outstatus .dot');
+  let text = 'No DMX output', cls = '';
+  if (st && st.type !== 'none' && st.type) {
+    const what = { enttec: `USB ${basename(o.serialPath)}`, artnet: `Art-Net ${o.host} u${o.universe}`, sacn: `sACN u${o.universe}` }[st.type];
+    if (st.error) { text = `${what}: ${st.error}`; cls = 'err'; } else { text = what; cls = 'ok'; }
+  }
+  dot.className = `dot ${cls}`;
+  $('#outstatus-text').textContent = text;
+  if ($('#out-msg')) $('#out-msg').textContent = st ? (st.error ? st.error : (st.type !== 'none' ? 'Connected' : '')) : '';
+}
+
+// ---------------------------------------------------------------- render all
+
+function renderAll() {
+  renderCueList();
+  renderInspector();
+  renderTimelinePanel();
+  if ($('#tab-scenes').classList.contains('active')) renderScenes();
+  if ($('#tab-patch').classList.contains('active')) renderPatch();
+  updateTitle();
+  preloadAround();
+}
+
+// ---------------------------------------------------------------- frame UI loop (visual only)
+
+function uiLoop() {
+  // clock + timeline playhead
+  let shown = null;
+  const sel = selectedCue();
+  // Prefer the timeline-driving cue, else most recent run.
+  const runs = [...S.runs.values()];
+  if (S.lightSource.type === 'timeline' && S.runs.get(S.lightSource.cueId)) shown = S.runs.get(S.lightSource.cueId);
+  else if (runs.length) shown = runs[runs.length - 1];
+  if (shown) {
+    const pos = audio.position(shown);
+    const c = cueById(shown.cueId);
+    $('#clock-pos').textContent = formatTime(pos);
+    $('#clock-remain').textContent = `-${formatTime(shown.end - pos, false)}`;
+    const rate = S.show.settings.audio.ltcRate;
+    const st = c && c.timecode && c.timecode.enabled ? parseTimecode(c.timecode.start, rate) : null;
+    $('#clock-tc').textContent = st != null && audio.ltcEnabled ? formatTc(tcAtPosition(st, pos, rate), rate) : '--:--:--:--';
+  } else {
+    $('#clock-pos').textContent = '0:00.00';
+    $('#clock-remain').textContent = '';
+    $('#clock-tc').textContent = '--:--:--:--';
+  }
+  if (sel && sel.type === 'audio') {
+    const run = S.runs.get(sel.id);
+    timeline.setPlayhead(run ? audio.position(run) : null);
+  }
+  $('#pause-btn').textContent = runs.length && runs.every((r) => r.paused) ? 'Resume' : 'Pause';
+  $('#tl-record').classList.toggle('armed', S.record);
+  renderCueListStatus();
+  updateMonitor();
+  requestAnimationFrame(uiLoop);
+}
+
+// ---------------------------------------------------------------- file ops
+
+function loadShowData(data, filePath) {
+  if (!data || data.format !== 'msp-show') { toast('Not an MSP Show file', 'error'); return; }
+  stopAll(0);
+  const base = newShow();
+  S.show = { ...base, ...data, settings: { ...base.settings, ...data.settings, output: { ...base.settings.output, ...(data.settings?.output || {}) }, audio: { ...base.settings.audio, ...(data.settings?.audio || {}) } } };
+  S.filePath = filePath || null;
+  S.dirty = false;
+  S.undo = []; S.redo = [];
+  S.selectedCueId = cues()[0]?.id || null;
+  S.selectedSceneId = S.show.scenes[0]?.id || null;
+  S.missing.clear();
+  S.sceneCache.clear();
+  audio.applySettings(S.show.settings.audio);
+  renderAll();
+  if (S.show.settings.output.type !== 'none') connectOutput();
+}
+
+async function saveShow(saveAs) {
+  const p = await window.msp.saveShow(S.filePath, S.show, saveAs);
+  if (!p) return false;
+  S.filePath = p; S.dirty = false;
+  updateTitle();
+  try { localStorage.setItem('msp-autosave', JSON.stringify({ show: S.show, filePath: S.filePath })); } catch { /* */ }
+  toast(`Saved ${basename(p)}`);
+  return true;
+}
+
+async function confirmDiscard() {
+  if (!S.dirty) return true;
+  const r = await window.msp.confirmDiscard();
+  if (r === 'save') return saveShow(false);
+  return r === 'discard';
+}
+
+async function onMenu(cmd) {
+  if (cmd === 'new') { if (await confirmDiscard()) { loadShowData(newShow(), null); } }
+  else if (cmd === 'open') {
+    if (!(await confirmDiscard())) return;
+    const r = await window.msp.openShow();
+    if (r) loadShowData(r.data, r.path);
+  } else if (cmd === 'save') saveShow(false);
+  else if (cmd === 'save-as') saveShow(true);
+  else if (cmd === 'add-audio') addAudioFiles(await window.msp.openAudioDialog());
+  else if (cmd === 'panic') panic();
+  else if (cmd === 'blackout') setBlackout(!S.blackout);
+  else if (cmd === 'request-close') {
+    if (S.runs.size) {
+      // still allow quitting, but make sure it's intentional
+    }
+    if (await confirmDiscard()) window.msp.forceClose();
+  }
+}
+
+// ---------------------------------------------------------------- events
+
+function isTyping(e) {
+  const t = e.target;
+  return t && (t.tagName === 'INPUT' && !['checkbox', 'range', 'color', 'button'].includes(t.type) || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT');
+}
+
+function onKey(e) {
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === 'z' && !isTyping(e)) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if (e.key === 'Escape') { e.preventDefault(); if (document.activeElement) document.activeElement.blur(); panic(); return; }
+  if (isTyping(e)) { if (e.key === 'Enter') e.target.blur(); return; }
+  const showTab = $('#tab-show').classList.contains('active');
+  if (e.code === 'Space') { e.preventDefault(); if (document.activeElement) document.activeElement.blur(); go(); return; }
+  if (mod && e.key === 'ArrowUp') { e.preventDefault(); moveSelectedCue(-1); return; }
+  if (mod && e.key === 'ArrowDown') { e.preventDefault(); moveSelectedCue(1); return; }
+  if (mod) return;
+  const k = e.key.toLowerCase();
+  if (k === 'p') { togglePauseAll(); return; }
+  if (k === '.') { stopAll(S.show.settings.stopFade); return; }
+  if (k === 'b') { setBlackout(!S.blackout); return; }
+  if (!showTab) return;
+  const c = selectedCue();
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    e.preventDefault();
+    const i = cueIndex(S.selectedCueId) + (e.key === 'ArrowUp' ? -1 : 1);
+    if (cues()[i]) { S.selectedCueId = cues()[i].id; S.standbyEnd = false; S.selectedEventId = null; S.focus = 'cues'; renderAll(); }
+    return;
+  }
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && S.selectedEventId && c) {
+    e.preventDefault();
+    const ev = (c.events || []).find((x) => x.id === S.selectedEventId);
+    if (ev) {
+      const d = (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1 : 0.1);
+      mutate(() => { ev.time = Math.max(0, Math.round((ev.time + d) * 100) / 100); }, { render: false });
+      renderTimelinePanel();
+    }
+    return;
+  }
+  if (e.key === 'Backspace' || e.key === 'Delete') {
+    e.preventDefault();
+    if (S.focus === 'timeline' && S.selectedEventId) deleteEvent(S.selectedEventId);
+    else deleteSelectedCue();
+    return;
+  }
+  if (k === 'm' && c && c.type === 'audio') { addEventAt(currentTimeForCue(c)); return; }
+  if (k === 'r') { S.record = !S.record; toast(S.record ? 'Record armed: press 1-9 to drop looks at the playhead' : 'Record off'); return; }
+  if (/^[1-9]$/.test(e.key) && S.record) {
+    const sc = S.show.scenes[Number(e.key) - 1];
+    // Drop on the cue that's driving the lights, else the selected one.
+    const target = S.lightSource.type === 'timeline' ? cueById(S.lightSource.cueId) : c;
+    if (sc && target && target.type === 'audio') {
+      if (target.id !== S.selectedCueId) { S.selectedCueId = target.id; renderAll(); }
+      addEventAt(currentTimeForCue(target), sc.id);
+      toast(`${sc.name} @ ${formatTime(currentTimeForCue(target))}`);
+    }
+  }
+}
+
+function wireEvents() {
+  document.addEventListener('keydown', onKey);
+  window.msp.onMenu(onMenu);
+
+  $$('#tabs button[data-tab]').forEach((b) => b.addEventListener('click', () => {
+    $$('#tabs button').forEach((x) => x.classList.toggle('active', x === b));
+    $$('.tab').forEach((t) => t.classList.toggle('active', t.id === `tab-${b.dataset.tab}`));
+    if (b.dataset.tab === 'scenes') { if (!S.selectedSceneId && S.show.scenes[0]) S.selectedSceneId = S.show.scenes[0].id; renderScenes(); }
+    if (b.dataset.tab === 'patch') renderPatch();
+    if (b.dataset.tab === 'settings') renderSettings();
+    if (b.dataset.tab === 'show') renderAll();
+  }));
+
+  // top bar
+  $('#go-btn').addEventListener('click', (e) => { e.currentTarget.blur(); go(); });
+  $('#pause-btn').addEventListener('click', togglePauseAll);
+  $('#stopall-btn').addEventListener('click', () => stopAll(S.show.settings.stopFade));
+  $('#panic-btn').addEventListener('click', panic);
+  $('#gm').addEventListener('input', (e) => { S.master = e.target.value / 100; $('#gm-val').textContent = `${e.target.value}%`; });
+  $('#blackout-btn').addEventListener('click', () => setBlackout(!S.blackout));
+
+  // cue list
+  $('#add-audio').addEventListener('click', async () => addAudioFiles(await window.msp.openAudioDialog()));
+  $('#add-light').addEventListener('click', addLightCue);
+  $('#add-stop').addEventListener('click', addStopCue);
+  $('#cue-del').addEventListener('click', deleteSelectedCue);
+  $('#cue-up').addEventListener('click', () => moveSelectedCue(-1));
+  $('#cue-down').addEventListener('click', () => moveSelectedCue(1));
+  $('#cuelist tbody').addEventListener('mousedown', (e) => {
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr) return;
+    S.focus = 'cues';
+    S.standbyEnd = false;
+    if (S.selectedCueId !== tr.dataset.id) { S.selectedCueId = tr.dataset.id; S.selectedEventId = null; if (S.preview) setPreview(true); renderAll(); }
+  });
+  $('#cuelist tbody').addEventListener('dblclick', (e) => {
+    const tr = e.target.closest('tr[data-id]');
+    if (tr) { const c = cueById(tr.dataset.id); if (c) fireCue(c); }
+  });
+  const dropZone = $('#cuelist-panel');
+  dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('drag'); });
+  dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag'));
+  dropZone.addEventListener('drop', (e) => {
+    e.preventDefault(); dropZone.classList.remove('drag');
+    const paths = [...e.dataTransfer.files].map((f) => window.msp.pathForFile(f)).filter((p) => /\.(wav|aiff?|mp3|m4a|aac|flac|ogg|caf)$/i.test(p));
+    addAudioFiles(paths);
+  });
+
+  // inspector
+  $('#inspector').addEventListener('change', onInspectorChange);
+  $('#inspector').addEventListener('click', async (e) => {
+    const act = e.target.dataset.act;
+    const c = selectedCue();
+    if (!c) return;
+    if (act === 'reveal') window.msp.reveal(c.file);
+    if (act === 'relink') {
+      const [p] = await window.msp.openAudioDialog();
+      if (p) { mutate(() => { c.file = p; c.duration = 0; }); ensureLoaded(c); }
+    }
+  });
+
+  // timeline
+  timeline = new Timeline($('#tl-canvas'), {
+    onScrub: (t) => {
+      const c = selectedCue(); if (!c) return;
+      S.focus = 'timeline';
+      const run = S.runs.get(c.id);
+      if (run) {
+        audio.seek(run, t);
+        // seeking a cue makes its timeline drive the lights again
+        if ((c.events || []).length && !(S.lightSource.type === 'timeline' && S.lightSource.cueId === c.id)) {
+          S.lightSource = { type: 'timeline', cueId: c.id, base: Float32Array.from(S.look) };
+        }
+      } else {
+        S.cursor.set(c.id, t); timeline.cursor = t; timeline.draw();
+      }
+    },
+    onSelectEvent: (id) => { S.selectedEventId = id; S.focus = 'timeline'; renderEventTable(); },
+    onDragging: () => {},
+    onMoveEvent: (id, time) => {
+      const c = selectedCue();
+      const ev = c && (c.events || []).find((x) => x.id === id);
+      if (!ev) return;
+      // ev.time was already moved live by the widget; record undo from the pre-drag state
+      const t = ev.time; ev.time = timeline.drag?.orig ?? t;
+      mutate(() => { ev.time = time; }, { render: false });
+      renderEventTable();
+    },
+    onDeleteEvent: (id) => deleteEvent(id),
+    onAddAt: (t) => addEventAt(t),
+    onEditEvent: (id) => { S.selectedEventId = id; renderEventTable(); const inp = $(`#tl-events tr[data-ev="${id}"] select`); inp && inp.focus(); },
+  });
+  // Fix undo for drag: capture original time before mouseup handler runs
+  const origUp = timeline.onUp.bind(timeline);
+  timeline.onUp = (e) => {
+    if (timeline.drag && timeline.drag.type === 'event' && timeline.drag.moved) {
+      const d = timeline.drag;
+      const c = selectedCue();
+      const ev = c && (c.events || []).find((x) => x.id === d.ev.id);
+      if (ev) {
+        const newT = ev.time;
+        ev.time = d.orig;
+        mutate(() => { ev.time = newT; }, { render: false });
+        renderEventTable();
+      }
+      timeline.drag = null;
+      timeline.draw();
+      return;
+    }
+    origUp(e);
+  };
+
+  $('#tl-scene').addEventListener('change', (e) => { S.tlScene = e.target.value; });
+  $('#tl-add').addEventListener('click', () => { const c = selectedCue(); if (c) addEventAt(currentTimeForCue(c)); });
+  $('#tl-record').addEventListener('click', () => { S.record = !S.record; toast(S.record ? 'Record armed: press 1-9 to drop looks at the playhead' : 'Record off'); });
+  $('#tl-preview').addEventListener('change', (e) => setPreview(e.target.checked));
+  $('#tl-play-cursor').addEventListener('click', () => { const c = selectedCue(); if (c && c.type === 'audio') fireCue(c, S.cursor.get(c.id) || 0); });
+  $('#tl-zoom-in').addEventListener('click', () => timeline.zoom(1 / 1.5, timeline.playhead ?? undefined));
+  $('#tl-zoom-out').addEventListener('click', () => timeline.zoom(1.5, timeline.playhead ?? undefined));
+  $('#tl-fit').addEventListener('click', () => timeline.fit());
+  $('#tl-fade').value = S.show.settings.defaultFade;
+
+  $('#tl-events').addEventListener('change', (e) => {
+    const tr = e.target.closest('tr[data-ev]'); const c = selectedCue();
+    if (!tr || !c) return;
+    const ev = (c.events || []).find((x) => x.id === tr.dataset.ev);
+    const f = e.target.dataset.ef;
+    if (!ev || !f) return;
+    let v = e.target.value;
+    if (f === 'time') { v = parseTime(v); if (isNaN(v)) { toast('Use m:ss.xx or seconds', 'error'); renderEventTable(); return; } }
+    if (f === 'fade') v = Math.max(0, Number(v) || 0);
+    mutate(() => { ev[f] = v; }, { render: false });
+    renderTimelinePanel(); renderCueList();
+  });
+  $('#tl-events').addEventListener('click', (e) => {
+    const tr = e.target.closest('tr[data-ev]'); const c = selectedCue();
+    if (!tr || !c) return;
+    S.selectedEventId = tr.dataset.ev; S.focus = 'timeline';
+    const ev = (c.events || []).find((x) => x.id === tr.dataset.ev);
+    if (e.target.dataset.act === 'del-ev') { deleteEvent(tr.dataset.ev); return; }
+    if (e.target.dataset.act === 'jump-ev' && ev) {
+      const run = S.runs.get(c.id);
+      if (run) audio.seek(run, ev.time); else S.cursor.set(c.id, ev.time);
+    }
+    $$('#tl-events tr').forEach((r) => r.classList.toggle('sel', r === tr));
+    timeline.selectedId = S.selectedEventId; timeline.cursor = S.cursor.get(c.id) || 0; timeline.draw();
+  });
+
+  // scenes
+  $('#scene-new').addEventListener('click', () => {
+    mutate(() => {
+      const sc = { id: uid('sc'), name: `Look ${S.show.scenes.length + 1}`, color: SCENE_COLORS[S.show.scenes.length % SCENE_COLORS.length], values: {} };
+      S.show.scenes.push(sc); S.selectedSceneId = sc.id;
+    });
+    renderScenes();
+  });
+  $('#scene-dup').addEventListener('click', () => {
+    const sc = S.show.scenes.find((s) => s.id === S.selectedSceneId); if (!sc) return;
+    mutate(() => {
+      const copy = { ...JSON.parse(JSON.stringify(sc)), id: uid('sc'), name: `${sc.name} copy` };
+      S.show.scenes.splice(S.show.scenes.indexOf(sc) + 1, 0, copy); S.selectedSceneId = copy.id;
+    });
+    renderScenes();
+  });
+  $('#scene-del').addEventListener('click', () => {
+    const sc = S.show.scenes.find((s) => s.id === S.selectedSceneId); if (!sc) return;
+    const uses = cues().reduce((n, c) => n + (c.sceneId === sc.id ? 1 : 0) + (c.events || []).filter((e) => e.sceneId === sc.id).length, 0);
+    if (uses && !confirm(`"${sc.name}" is used ${uses} time(s) in your cues. Delete anyway?`)) return;
+    mutate(() => {
+      const i = S.show.scenes.indexOf(sc);
+      S.show.scenes.splice(i, 1);
+      S.selectedSceneId = (S.show.scenes[i] || S.show.scenes[i - 1] || {}).id || null;
+    });
+    renderScenes();
+  });
+  $('#scene-list').addEventListener('click', (e) => {
+    const li = e.target.closest('li[data-id]'); if (!li) return;
+    S.selectedSceneId = li.dataset.id; renderScenes();
+  });
+
+  const ed = $('#scene-editor');
+  let faderUndoPushed = false;
+  ed.addEventListener('input', (e) => {
+    const sc = S.show.scenes.find((s) => s.id === S.selectedSceneId); if (!sc) return;
+    const t = e.target;
+    const card = t.closest('.fx-card');
+    if (t.type === 'range' && card && t.dataset.ch !== undefined) {
+      const fx = S.show.fixtures.find((f) => f.id === card.dataset.fx);
+      if (!faderUndoPushed) { S.undo.push(snapshot()); S.redo = []; faderUndoPushed = true; }
+      setSceneChannel(sc, fx, Number(t.dataset.ch), Number(t.value));
+      S.sceneCache.clear(); markDirty();
+      // update labels of affected faders without a full re-render (keeps drag smooth)
+      refreshFaderLabels(sc);
+    } else if (t.classList.contains('fx-color') && card) {
+      const fx = S.show.fixtures.find((f) => f.id === card.dataset.fx);
+      if (!faderUndoPushed) { S.undo.push(snapshot()); S.redo = []; faderUndoPushed = true; }
+      const list = S.selectedFixtures.has(fx.id) ? S.show.fixtures.filter((f) => S.selectedFixtures.has(f.id)) : [fx];
+      applyColorToFixtures(sc, list, t.value);
+      S.sceneCache.clear(); markDirty(); refreshFaderLabels(sc);
+    } else if (t.id === 'sel-int') {
+      if (!faderUndoPushed) { S.undo.push(snapshot()); S.redo = []; faderUndoPushed = true; }
+      setIntensity(sc, S.show.fixtures.filter((f) => S.selectedFixtures.has(f.id)), Number(t.value));
+      S.sceneCache.clear(); markDirty(); refreshFaderLabels(sc);
+    } else if (t.id === 'scene-color') {
+      sc.color = t.value; markDirty();
+      $(`#scene-list li[data-id="${sc.id}"] .swatch`).style.background = t.value;
+    }
+  });
+  ed.addEventListener('change', (e) => {
+    faderUndoPushed = false;
+    const sc = S.show.scenes.find((s) => s.id === S.selectedSceneId); if (!sc) return;
+    const t = e.target;
+    if (t.id === 'scene-name') { mutate(() => { sc.name = t.value || 'Look'; }, { render: false }); renderScenes(); }
+    else if (t.id === 'scene-live') { S.sceneLive = t.checked; t.closest('label').classList.toggle('on', t.checked); }
+    else if (t.id === 'fx-all') { S.show.fixtures.forEach((f) => (t.checked ? S.selectedFixtures.add(f.id) : S.selectedFixtures.delete(f.id))); renderSceneEditor(); }
+    else if (t.classList.contains('fx-sel')) {
+      const id = t.closest('.fx-card').dataset.fx; t.checked ? S.selectedFixtures.add(id) : S.selectedFixtures.delete(id);
+      t.closest('.fx-card').classList.toggle('sel', t.checked);
+    } else if (t.id === 'scene-color') { renderScenes(); }
+    else if (t.type === 'range' || t.type === 'color') renderSceneEditor();
+  });
+  ed.addEventListener('click', (e) => {
+    const sc = S.show.scenes.find((s) => s.id === S.selectedSceneId); if (!sc) return;
+    const t = e.target;
+    const selList = S.show.fixtures.filter((f) => S.selectedFixtures.has(f.id));
+    if (t.classList.contains('qc')) {
+      if (!selList.length) { toast('Tick some fixtures first'); return; }
+      mutate(() => applyColorToFixtures(sc, selList, t.dataset.color), { render: false }); renderSceneEditor();
+    } else if (t.id === 'sel-full' || t.id === 'sel-off') {
+      if (!selList.length) { toast('Tick some fixtures first'); return; }
+      mutate(() => setIntensity(sc, selList, t.id === 'sel-full' ? 255 : 0), { render: false }); renderSceneEditor();
+    } else if (t.id === 'sel-release') {
+      mutate(() => selList.forEach((f) => { if (sc.values) delete sc.values[f.id]; }), { render: false }); renderSceneEditor();
+    } else if (t.id === 'scene-clear') {
+      mutate(() => { sc.values = {}; }, { render: false }); renderSceneEditor();
+    } else if (t.classList.contains('fval')) {
+      const fx = S.show.fixtures.find((f) => f.id === t.closest('.fx-card').dataset.fx);
+      mutate(() => setSceneChannel(sc, fx, Number(t.dataset.ch), null, { only: true }), { render: false }); renderSceneEditor();
+    }
+  });
+
+  // patch
+  const pp = $('#patch-panel');
+  pp.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.id === 'fx-profile') {
+      $('#fx-custom-wrap').style.display = t.value === 'custom' ? '' : 'none';
+      const fp = t.value === 'custom' ? ($('#fx-custom').value.split(',').filter((s) => s.trim()).length || 1) : PROFILES[t.value].channels.length;
+      $('#fx-addr').value = nextFreeAddress(S.show.fixtures, fp);
+      $('#fx-name').value = { dimmer: 'Dimmer', mover: 'Mover', custom: 'Fixture' }[t.value] || 'Par';
+      return;
+    }
+    const tr = t.closest('tr[data-fx]'); if (!tr) return;
+    const fx = S.show.fixtures.find((f) => f.id === tr.dataset.fx);
+    if (t.dataset.pf === 'address') {
+      const v = Math.max(1, Math.min(512, Math.round(Number(t.value) || 1)));
+      mutate(() => { fx.address = v; }, { render: false });
+    } else if (t.dataset.pf === 'name') mutate(() => { fx.name = t.value; }, { render: false });
+    renderPatch();
+  });
+  pp.addEventListener('click', (e) => {
+    const t = e.target;
+    if (t.id === 'fx-add') {
+      const profile = $('#fx-profile').value;
+      const custom = $('#fx-custom').value.split(',').map((s) => s.trim()).filter(Boolean);
+      if (profile === 'custom' && !custom.length) { toast('List the channels, e.g. Dimmer, Red, Green, Blue', 'error'); return; }
+      const count = Math.max(1, Math.min(64, Number($('#fx-count').value) || 1));
+      let addr = Math.max(1, Number($('#fx-addr').value) || 1);
+      const prefix = $('#fx-name').value.trim() || 'Fixture';
+      mutate(() => {
+        const existing = S.show.fixtures.filter((f) => f.name.startsWith(prefix)).length;
+        for (let i = 0; i < count; i++) {
+          const fx = { id: uid('fx'), name: `${prefix} ${existing + i + 1}`, profile, address: addr };
+          if (profile === 'custom') fx.channels = custom;
+          S.show.fixtures.push(fx);
+          addr += fixtureFootprint(fx);
+        }
+      }, { render: false });
+      renderPatch();
+      toast(`Added ${count} fixture${count > 1 ? 's' : ''}`);
+    } else if (t.dataset.act === 'del-fx') {
+      const id = t.closest('tr').dataset.fx;
+      mutate(() => {
+        S.show.fixtures = S.show.fixtures.filter((f) => f.id !== id);
+        for (const sc of S.show.scenes) if (sc.values) delete sc.values[id];
+      }, { render: false });
+      renderPatch();
+    }
+  });
+
+  // settings
+  const sp = $('#settings-panel');
+  sp.addEventListener('change', async (e) => {
+    const t = e.target;
+    const o = S.show.settings.output, a = S.show.settings.audio;
+    if (t.id === 'out-type') {
+      mutate(() => { o.type = t.value; if (t.value === 'sacn' && !o.universe) o.universe = 1; if (t.value === 'sacn' && o.host === '255.255.255.255') o.host = ''; if (t.value === 'artnet' && !o.host) o.host = '255.255.255.255'; }, { render: false });
+      if (t.value === 'none') await connectOutput();
+      renderSettings();
+    } else if (t.id === 'out-serial') { mutate(() => { o.serialPath = t.value; }, { render: false }); if (t.value) connectOutput(); }
+    else if (t.id === 'out-host') mutate(() => { o.host = t.value.trim(); }, { render: false });
+    else if (t.id === 'out-univ') mutate(() => { o.universe = Math.max(0, Number(t.value) || 0); }, { render: false });
+    else if (t.id === 'au-device') { mutate(() => { a.deviceId = t.value; }, { render: false }); await audio.applySettings({ deviceId: t.value }); renderSettings(); }
+    else if (t.id === 'au-music') { mutate(() => { a.musicCh = Number(t.value); }, { render: false }); audio.applySettings({ musicCh: a.musicCh }); }
+    else if (t.id === 'au-ltc') { mutate(() => { a.ltcCh = Number(t.value); }, { render: false }); audio.applySettings({ ltcCh: a.ltcCh }); toast('LTC routing applies to cues started from now on'); }
+    else if (t.id === 'au-rate') { mutate(() => { a.ltcRate = t.value; }, { render: false }); audio.applySettings({ ltcRate: t.value }); }
+    else if (t.id === 'au-ltclevel') { mutate(() => { a.ltcLevelDb = Number(t.value); }, { render: false }); audio.applySettings({ ltcLevelDb: a.ltcLevelDb }); }
+    else if (t.id === 'def-fade') { mutate(() => { S.show.settings.defaultFade = Math.max(0, Number(t.value) || 0); }, { render: false }); $('#tl-fade').value = S.show.settings.defaultFade; }
+    else if (t.id === 'def-stop') mutate(() => { S.show.settings.stopFade = Math.max(0, Number(t.value) || 0); }, { render: false });
+  });
+  sp.addEventListener('click', async (e) => {
+    if (e.target.id === 'out-connect') connectOutput();
+    if (e.target.id === 'out-rescan') renderSettings();
+  });
+}
+
+function refreshFaderLabels(sc) {
+  for (const card of $$('#fixture-cards .fx-card')) {
+    const vals = (sc.values && sc.values[card.dataset.fx]) || {};
+    $$('.fader', card).forEach((f, i) => {
+      const inc = vals[i] !== undefined;
+      f.classList.toggle('inc', inc);
+      const lab = $('.fval', f);
+      lab.textContent = inc ? vals[i] : '–';
+      const r = $('input[type=range]', f);
+      if (inc && Number(r.value) !== vals[i] && document.activeElement !== r) r.value = vals[i];
+    });
+  }
+}
+
+// ---------------------------------------------------------------- boot
+
+async function boot() {
+  audio = new AudioEngine();
+  wireEvents();
+  let restored = false;
+  try {
+    const saved = JSON.parse(localStorage.getItem('msp-autosave') || 'null');
+    if (saved && saved.show && saved.show.format === 'msp-show') {
+      loadShowData(saved.show, saved.filePath);
+      restored = true;
+    }
+  } catch { /* */ }
+  if (!restored) loadShowData(newShow(), null);
+  setInterval(lightingTick, 1000 / 60);
+  setInterval(async () => { if (S.show.settings.output.type !== 'none') { S.dmxStatus = await window.msp.dmxStatus(); updateOutStatus(); } }, 2000);
+  requestAnimationFrame(uiLoop);
+  // Browsers start AudioContext suspended until a user gesture.
+  const resume = () => { if (audio.ctx.state !== 'running') audio.ctx.resume(); };
+  window.addEventListener('mousedown', resume);
+  window.addEventListener('keydown', resume);
+}
+
+boot();
+
+// Debug/test hook (used by the automated end-to-end test).
+window.__msp = { S, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, get audio() { return audio; } };

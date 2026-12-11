@@ -1,0 +1,71 @@
+{
+  "name": "msp-show",
+  "productName": "MSP Show",
+  "version": "0.1.0",
+  "description": "Audio cue playback with DMX lighting synced to the audio playhead",
+  "main": "main.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.*",
+    "test:e2e": "electron test/e2e.js",
+    "dist:mac": "electron-builder --mac --x64 --arm64 --publish never",
+    "dist:win": "electron-builder --win --x64 --publish never"
+  },
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "electron": "^45.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "dependencies": {
+    "serialport": "^13.0.0"
+  },
+  "author": "MSP",
+  "build": {
+    "appId": "com.msp.show",
+    "productName": "MSP Show",
+    "npmRebuild": false,
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**",
+      "renderer/**",
+      "package.json"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "mspshow",
+        "name": "MSP Show file",
+        "role": "Editor"
+      }
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "mac": {
+      "category": "public.app-category.music",
+      "target": [
+        "dmg"
+      ],
+      "identity": "-",
+      "hardenedRuntime": false
+    },
+    "dmg": {
+      "artifactName": "MSP-Show-${version}-mac-${arch}.${ext}"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "MSP-Show-Setup-${version}.${ext}"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mastersymp/msp-show.git"
+  }
+}
