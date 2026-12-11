@@ -37,7 +37,7 @@ npm run dist:mac   # build .dmg (on a Mac)
 npm run dist:win   # build .exe installer (on Windows)
 ```
 
-Pushing a tag such as `v0.1.0` builds both installers in GitHub Actions and attaches them to a GitHub Release.
+Every push to `main` builds both installers in GitHub Actions and publishes them as a GitHub Release named after the `version` in `package.json`. Bump the version to cut a new release.
 
 ## Layout
 
