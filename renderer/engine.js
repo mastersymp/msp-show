@@ -75,7 +75,7 @@ export function targetFor(sceneId, scenesById, fixtures) {
 // frozen at the moment the later event starts (like an LTP console).
 export function timelineLook(base, events, t, scenesById, fixtures, cache) {
   const look = Float32Array.from(base);
-  const sorted = [...events].sort((a, b) => a.time - b.time);
+  const sorted = events.filter((e) => !e.kind || e.kind === 'look').sort((a, b) => a.time - b.time);
   for (let i = 0; i < sorted.length; i++) {
     const ev = sorted[i];
     if (ev.time > t) break;

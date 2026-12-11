@@ -40,7 +40,8 @@
 
   <nav id="tabs">
     <button data-tab="show" class="active">Show</button>
-    <button data-tab="scenes">Scenes</button>
+    <button data-tab="live">Live</button>
+    <button data-tab="scenes">Scenes &amp; FX</button>
     <button data-tab="stage">Stage</button>
     <button data-tab="patch">Patch</button>
     <button data-tab="settings">Settings</button>
@@ -83,6 +84,11 @@
           <span class="muted" id="tl-hint">Click to set cursor (or seek while playing) · double-click to add a look · drag markers · right-click deletes · ⌘-scroll zooms</span>
           <div class="spacer"></div>
           <label>Look <select id="tl-scene"></select></label>
+          <label title="Snap markers to a grid while dragging or adding"><input type="checkbox" id="tl-snap" /> Snap to grid</label>
+          <select id="tl-grid" title="Grid size">
+            <option value="0.1">0.1 s</option><option value="0.25">¼ s</option><option value="0.5">½ s</option><option value="1">1 s</option>
+            <option value="beat">Beat</option><option value="bar">Bar (4 beats)</option>
+          </select>
           <label>Fade <input id="tl-fade" type="number" min="0" step="0.1" value="1" class="num" />s</label>
           <button id="tl-add" title="Add look at playhead / cursor (M)">Add at playhead</button>
           <button id="tl-record" title="Arm: number keys 1-9 drop scene 1-9 at the playhead (R)">● Rec</button>
@@ -91,12 +97,33 @@
           <button id="tl-zoom-out">−</button><button id="tl-zoom-in">+</button><button id="tl-fit">Fit</button>
         </div>
         <canvas id="tl-canvas"></canvas>
-        <div id="tl-events-scroll"><table id="tl-events"><thead><tr><th>Time</th><th>Look</th><th>Fade (s)</th><th></th></tr></thead><tbody></tbody></table></div>
+        <div id="tl-events-scroll"><table id="tl-events"><thead><tr><th>Time</th><th>Look / chase / effect</th><th>Fade (s)</th><th>Length (s)</th><th></th></tr></thead><tbody></tbody></table></div>
       </div>
+    </section>
+
+    <section id="tab-live" class="tab">
+      <div class="panel" id="live-panel">
+        <div class="toolbar">
+          <button id="tap-btn" class="tap" title="Tap tempo (T)">TAP</button>
+          <label>BPM <input id="live-bpm" type="number" min="20" max="300" step="0.1" class="num" /></label>
+          <span id="beat-dot" class="beat"></span>
+          <button id="release-all" title="Release all live buttons (X)">Release all</button>
+          <label>Live master <input type="range" id="live-master" min="0" max="100" value="100" /></label>
+          <div class="spacer"></div>
+          <label>Columns <select id="live-cols"></select></label>
+          <label class="edit-toggle"><input type="checkbox" id="live-edit" /> Edit buttons</label>
+          <button id="live-add" class="primary">+ Button</button>
+        </div>
+        <div id="live-grid"></div>
+      </div>
+      <div class="panel" id="live-side"></div>
     </section>
 
     <section id="tab-scenes" class="tab">
       <div id="scene-list-panel" class="panel">
+        <div class="seg" id="looks-mode">
+          <button data-mode="scenes" class="on">Scenes</button><button data-mode="chases">Chases</button><button data-mode="effects">Effects</button>
+        </div>
         <div class="toolbar">
           <button id="scene-new">+ New</button>
           <button id="scene-dup">Duplicate</button>
@@ -111,8 +138,13 @@
       <div class="panel" id="stage-panel">
         <div class="toolbar">
           <strong>Virtual stage</strong>
-          <span class="muted">Drag fixtures to place them (Shift snaps). It shows the live DMX output, so it works with or without a real rig.</span>
+          <span class="muted">Drag fixtures to place them. Shift-click to select several, then line them up. Guides show when a fixture lines up with another. It shows the live DMX output, so it works with or without a real rig.</span>
           <div class="spacer"></div>
+          <label><input type="checkbox" id="stage-snap" /> Snap to grid</label>
+          <label><input type="checkbox" id="stage-guides" checked /> Guides</label>
+          <button id="stage-align-row" title="Line up selected fixtures in a row (Shift-click to select several)">Line up row</button>
+          <button id="stage-align-col" title="Line up selected fixtures in a column">Line up column</button>
+          <button id="stage-distribute" title="Space selected fixtures evenly">Space evenly</button>
           <button id="stage-arrange">Arrange on truss</button>
           <label>Background <input type="color" id="stage-bg" /></label>
           <label>Floor <input type="range" id="stage-floor" min="50" max="98" /></label>

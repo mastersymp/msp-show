@@ -125,6 +125,113 @@ app.whenReady().then(async () => {
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
     await sleep(600);
     check('Esc panics', (await js(`window.__msp.S.runs.size`)) === 0);
+    // ---- Live page, chases, effects, snapping
+    const px = () => (last ? [last[0], last[1], last[2], last[3]] : null);
+    await js(`(() => { const m = window.__msp, S = m.S;
+      m.mutate(() => {
+        S.show.scenes.push({ id: 'green', name: 'Green', color: '#00ff00', values: { fx1: { 0: 255, 1: 0, 2: 255, 3: 0 } } });
+        S.show.chases.push({ id: 'ch1', name: 'Red/Blue', color: '#f39c12', steps: ['red', 'blue'], bpm: 120, beatsPerStep: 1, fade: 0, mode: 'loop', useTempo: false });
+        S.show.effects.push({ id: 'ef1', name: 'Rainbow', type: 'rainbow', color: '#9b59b6', fixtures: [], bpm: 120, beats: 4, useTempo: false, colors: ['#ff0000', '#0000ff'], spread: 1, depth: 1, duty: 0.5, dimmerFull: true });
+        S.show.effects.push({ id: 'ef2', name: 'Strobe', type: 'strobe', color: '#ffffff', fixtures: [], bpm: 240, beats: 1, useTempo: false, colors: [], spread: 1, depth: 1, duty: 0.5, dimmerFull: true });
+        S.show.live.buttons = [
+          { id: 'b1', label: '', ref: 'green', color: '', mode: 'toggle', fade: 0, key: 'KeyQ', group: '' },
+          { id: 'b2', label: 'Chase it', ref: 'chase:ch1', color: '', mode: 'toggle', fade: 0, key: '', group: '' },
+          { id: 'b3', label: '', ref: 'fx:ef1', color: '', mode: 'flash', fade: 0, key: '', group: '' },
+          { id: 'b4', label: '', ref: 'fx:ef2', color: '', mode: 'toggle', fade: 0, key: '', group: '' },
+          { id: 'b5', label: '', ref: 'red', color: '', mode: 'toggle', fade: 0.5, key: '', group: '' },
+          { id: 'b6', label: 'Blackout', ref: '__blackout', color: '', mode: 'flash', fade: 0, key: '', group: '' },
+        ];
+      });
+    })()`);
+    await js(`document.querySelector('#tabs button[data-tab="live"]').click()`);
+    await sleep(300);
+    const before = px();
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Q' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Q' });
+    await sleep(250);
+    check('live button key fires a scene over the base', last && last[2] === 255 && last[1] === 0, `${JSON.stringify(before)} -> ${JSON.stringify(px())}`);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/live.png', img.toPNG()));
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Q' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Q' });
+    await sleep(250);
+    check('pressing again releases it', last && last[2] === 0, JSON.stringify(px()));
+    await js(`window.__msp.pressLive('b2')`);
+    const seen = new Set();
+    for (let i = 0; i < 14; i++) { await sleep(90); if (last) seen.add(`${last[1]}/${last[3]}`); }
+    check('chase steps between red and blue', seen.has('255/0') && seen.has('0/255'), [...seen].join(' '));
+    await js(`window.__msp.pressLive('b4')`);
+    const strobe = new Set();
+    for (let i = 0; i < 12; i++) { await sleep(45); if (last) strobe.add(last[0]); }
+    check('strobe effect flashes intensity', strobe.has(0) && [...strobe].some((v) => v > 200), [...strobe].join(' '));
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'X' });
+    await sleep(250);
+    check('X releases all live buttons', (await js(`[...window.__msp.S.layers.values()].filter((l) => l.releasedAt == null).length`)) === 0);
+    // tap tempo
+    for (let i = 0; i < 4; i++) { win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'T' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'T' }); await sleep(400); }
+    const bpm = await js(`window.__msp.S.show.live.bpm`);
+    check('tap tempo sets BPM', bpm > 130 && bpm < 170, `bpm=${bpm}`);
+    await js(`window.__msp.pressLive('b2'); window.__msp.pressLive('b5')`);
+    await js(`document.querySelector('#live-edit').click(); window.__msp.S.selectedButtonId = 'b2'; window.__msp.renderLive();`);
+    await sleep(300);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/live-edit.png', img.toPNG()));
+    await js(`document.querySelector('#live-edit').click(); window.__msp.releaseAllLive();`);
+    // editors
+    await js(`document.querySelector('#tabs button[data-tab="scenes"]').click()`);
+    await sleep(200);
+    await js(`document.querySelector('#looks-mode button[data-mode="chases"]').click()`);
+    await sleep(300);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/chases.png', img.toPNG()));
+    await js(`document.querySelector('#looks-mode button[data-mode="effects"]').click()`);
+    await sleep(300);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/effects.png', img.toPNG()));
+    await js(`document.querySelector('#looks-mode button[data-mode="scenes"]').click()`);
+    // timeline: snap + chase block
+    await js(`document.querySelector('#tabs button[data-tab="show"]').click()`);
+    await sleep(200);
+    const snapped = await js(`(() => { const m = window.__msp, S = m.S, c = S.show.cues[0];
+      S.selectedCueId = c.id; m.mutate(() => { c.bpm = 120; c.beatStart = 0; });
+      document.querySelector('#tl-grid').value = 'beat'; document.querySelector('#tl-grid').dispatchEvent(new Event('change'));
+      m.addEventAt(2.37, 'green');
+      m.addEventAt(4.1, 'chase:ch1');
+      return c.events.map((e) => [e.time, e.kind || 'look', e.length || 0]); })()`);
+    check('snap to beat grid when adding', JSON.stringify(snapped).includes('[2.5,"look",0]') && JSON.stringify(snapped).includes('[4,"chase",4]'), JSON.stringify(snapped));
+    // play from 4.2s: chase block runs over the song's looks
+    await js(`(() => { const m = window.__msp; m.fireCue(m.S.show.cues[0], 4.2); })()`);
+    const tlSeen = new Set();
+    for (let i = 0; i < 12; i++) { await sleep(90); if (last) tlSeen.add(`${last[1]}/${last[3]}`); }
+    check('timeline chase block plays over the looks', tlSeen.has('255/0') && tlSeen.has('0/255'), [...tlSeen].join(' '));
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/timeline-snap.png', img.toPNG()));
+    await js(`window.__msp.stopAll(0)`);
+    // drag a timeline marker and check the guide shows and it lands on the grid
+    const r = await js(`(() => { const t = window.__msp.timeline, b = t.canvas.getBoundingClientRect(); return { x: b.left + t.tx(2.5), y: b.bottom - 10, l: b.left, w: b.width, dur: t.viewDur, vs: t.viewStart }; })()`);
+    const tx = (t) => Math.round(r.l + ((t - r.vs) / r.dur) * r.w);
+    win.webContents.sendInputEvent({ type: 'mouseDown', x: Math.round(r.x) + 3, y: Math.round(r.y), button: 'left', clickCount: 1 });
+    for (const t of [2.7, 2.9, 3.05, 3.08]) { win.webContents.sendInputEvent({ type: 'mouseMove', x: tx(t) + 3, y: Math.round(r.y), button: 'left' }); await sleep(40); }
+    await sleep(100);
+    const guide = await js(`JSON.stringify(window.__msp.timeline.guide)`);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/timeline-guide.png', img.toPNG()));
+    win.webContents.sendInputEvent({ type: 'mouseUp', x: tx(3.08) + 3, y: Math.round(r.y), button: 'left', clickCount: 1 });
+    await sleep(150);
+    const moved = await js(`window.__msp.S.show.cues[0].events.find((e) => e.sceneId === 'green').time`);
+    check('dragging snaps and shows a guide', moved === 3 && guide.includes('grid'), `time=${moved} guide=${guide}`);
+    await js(`window.__msp.mutate(() => {}); document.querySelector('#tl-snap').click();`);
+    // stage: drag with guides
+    await js(`document.querySelector('#tabs button[data-tab="stage"]').click()`);
+    await sleep(300);
+    const sp = await js(`(() => { const c = document.querySelector('#stage-canvas').getBoundingClientRect(); const f = window.__msp.S.show.fixtures; return { l: c.left, t: c.top, w: c.width, h: c.height, a: f[0].stage, b: f[1].stage }; })()`);
+    const P = (x, y) => ({ x: Math.round(sp.l + x * sp.w), y: Math.round(sp.t + y * sp.h) });
+    const a0 = P(sp.a.x, sp.a.y);
+    win.webContents.sendInputEvent({ type: 'mouseDown', ...a0, button: 'left', clickCount: 1 });
+    for (const k of [0.3, 0.6, 0.9]) { const q = P(sp.a.x + 0.05 * k, sp.a.y + (0.45 - sp.a.y) * k); win.webContents.sendInputEvent({ type: 'mouseMove', ...q, button: 'left' }); await sleep(40); }
+    const q2 = P(sp.b.x + 0.004, 0.45); win.webContents.sendInputEvent({ type: 'mouseMove', x: P(sp.b.x, 0).x + 3, y: q2.y, button: 'left' });
+    await sleep(120);
+    await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/stage-guides.png', img.toPNG()));
+    win.webContents.sendInputEvent({ type: 'mouseUp', x: P(sp.b.x, 0).x + 3, y: q2.y, button: 'left', clickCount: 1 });
+    await sleep(150);
+    const aligned = await js(`(() => { const f = window.__msp.S.show.fixtures; return f[0].stage.x === f[1].stage.x; })()`);
+    check('stage guide lines fixtures up', aligned);
+    await js(`document.querySelector('#tabs button[data-tab="show"]').click()`);
+    await sleep(200);
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'F1' });
     await sleep(300);
     await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/help.png', img.toPNG()));

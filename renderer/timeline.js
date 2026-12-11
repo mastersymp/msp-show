@@ -2,7 +2,11 @@
 import { formatTime } from './engine.js';
 
 const RULER = 22;
-const LANE = 34;
+
+const ROW = 24;          // height of the chase/effect row inside the lane
+const LANE = 54;         // top row: chase/effect blocks, bottom row: look flags
+const SNAP_PX = 6;       // magnetic distance to other markers
+export const isLayer = (ev) => ev.kind === 'chase' || ev.kind === 'effect';
 
 export class Timeline {
   constructor(canvas, cb) {
@@ -11,7 +15,7 @@ export class Timeline {
     this.peaks = null;
     this.duration = 0;
     this.events = [];
-    this.sceneInfo = () => ({ name: '?', color: '#888' });
+    this.info = () => ({ name: '?', color: '#888' });
     this.playhead = null;
     this.cursor = 0;
     this.selectedId = null;
@@ -21,7 +25,9 @@ export class Timeline {
     this.viewDur = 0;
     this.follow = true;
     this.drag = null;
-    this.hover = null;
+    this.snapStep = 0;     // seconds; 0 = snapping off
+    this.gridOrigin = 0;
+    this.guide = null;     // { t, kind: 'grid'|'marker'|null }
     canvas.addEventListener('mousedown', (e) => this.onDown(e));
     window.addEventListener('mousemove', (e) => this.onMove(e));
     window.addEventListener('mouseup', (e) => this.onUp(e));
@@ -30,17 +36,17 @@ export class Timeline {
     canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       const hit = this.hitEvent(e);
-      if (hit) this.cb.onDeleteEvent && this.cb.onDeleteEvent(hit.id);
+      if (hit) this.cb.onDeleteEvent && this.cb.onDeleteEvent(hit.ev.id);
     });
     new ResizeObserver(() => this.draw()).observe(canvas);
   }
 
-  setCue({ peaks, duration, events, sceneInfo, startAt, endAt, keepView }) {
+  setCue({ peaks, duration, events, info, startAt, endAt, keepView }) {
     const changed = duration !== this.duration;
     this.peaks = peaks;
     this.duration = duration || 0;
     this.events = events || [];
-    if (sceneInfo) this.sceneInfo = sceneInfo;
+    if (info) this.info = info;
     this.startAt = startAt || 0;
     this.endAt = endAt || 0;
     if (changed || !keepView) { this.viewStart = 0; this.viewDur = this.duration || 10; }
@@ -65,20 +71,69 @@ export class Timeline {
   xt(x) { return this.viewStart + (x / this.w) * this.viewDur; }
   evtX(e) { const r = this.canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
 
+  // Snap a time to the grid and (magnetically) to other markers / block ends.
+  // Returns { t, kind } where kind says what it lined up with.
+  snap(t, exceptId, free) {
+    if (free) return { t, kind: null };
+    const pxT = (SNAP_PX / Math.max(1, this.w)) * this.viewDur;
+    let best = null;
+    for (const ev of this.events) {
+      if (ev.id === exceptId) continue;
+      const pts = [ev.time];
+      if (isLayer(ev)) pts.push(ev.time + (Number(ev.length) || 0));
+      for (const p of pts) {
+        const d = Math.abs(p - t);
+        if (d <= pxT && (!best || d < best.d)) best = { t: p, d };
+      }
+    }
+    if (best) return { t: best.t, kind: 'marker' };
+    if (this.snapStep > 0) {
+      const g = this.gridOrigin + Math.round((t - this.gridOrigin) / this.snapStep) * this.snapStep;
+      return { t: Math.round(g * 1000) / 1000, kind: 'grid' };
+    }
+    return { t, kind: null };
+  }
+
+  // What a time already lines up with (for the guide colour).
+  isAligned(t, exceptId) {
+    const eps = 0.0015;
+    for (const ev of this.events) {
+      if (ev.id === exceptId) continue;
+      if (Math.abs(ev.time - t) < eps) return 'marker';
+      if (isLayer(ev) && Math.abs(ev.time + (Number(ev.length) || 0) - t) < eps) return 'marker';
+    }
+    if (this.snapStep > 0) {
+      const k = (t - this.gridOrigin) / this.snapStep;
+      if (Math.abs(k - Math.round(k)) * this.snapStep < eps) return 'grid';
+    }
+    return null;
+  }
+
   hitEvent(e) {
     const { x, y } = this.evtX(e);
-    if (y < this.h - LANE - 4) {
-      // allow grabbing the marker line anywhere (within 4px)
-      for (const ev of this.events) if (Math.abs(this.tx(ev.time) - x) <= 4) return ev;
+    const laneTop = this.h - LANE;
+    if (y >= laneTop && y < laneTop + ROW) {
+      // chase/effect blocks: right edge resizes
+      for (let i = this.events.length - 1; i >= 0; i--) {
+        const ev = this.events[i];
+        if (!isLayer(ev)) continue;
+        const x0 = this.tx(ev.time), x1 = this.tx(ev.time + (Number(ev.length) || 0));
+        if (x >= x1 - 6 && x <= x1 + 3) return { ev, part: 'resize' };
+        if (x >= x0 - 2 && x <= x1) return { ev, part: 'move' };
+      }
       return null;
     }
-    // flags in lane: test last-drawn first
-    for (let i = this.events.length - 1; i >= 0; i--) {
-      const ev = this.events[i];
-      const ex = this.tx(ev.time);
-      const wLabel = ev.__w || 60;
-      if (x >= ex - 3 && x <= ex + wLabel) return ev;
+    if (y >= laneTop + ROW) {
+      for (let i = this.events.length - 1; i >= 0; i--) {
+        const ev = this.events[i];
+        if (isLayer(ev)) continue;
+        const ex = this.tx(ev.time);
+        if (x >= ex - 3 && x <= ex + (ev.__w || 60)) return { ev, part: 'move' };
+      }
+      return null;
     }
+    // over the waveform: grab a look marker line within 4 px
+    for (const ev of this.events) if (!isLayer(ev) && Math.abs(this.tx(ev.time) - x) <= 4) return { ev, part: 'move' };
     return null;
   }
 
@@ -86,9 +141,13 @@ export class Timeline {
     if (e.button !== 0 || !this.duration) return;
     const hit = this.hitEvent(e);
     if (hit) {
-      this.selectedId = hit.id;
-      this.cb.onSelectEvent && this.cb.onSelectEvent(hit.id);
-      this.drag = { type: 'event', ev: hit, startX: this.evtX(e).x, orig: hit.time, moved: false };
+      const ev = hit.ev;
+      this.selectedId = ev.id;
+      this.cb.onSelectEvent && this.cb.onSelectEvent(ev.id);
+      this.drag = {
+        type: hit.part, ev, startX: this.evtX(e).x, moved: false,
+        before: { time: ev.time, length: ev.length },
+      };
     } else {
       const t = Math.max(0, Math.min(this.duration, this.xt(this.evtX(e).x)));
       this.drag = { type: 'scrub' };
@@ -98,17 +157,41 @@ export class Timeline {
   }
 
   onMove(e) {
-    if (!this.drag) return;
-    const { x } = this.evtX(e);
-    if (this.drag.type === 'event') {
-      const dt = ((x - this.drag.startX) / this.w) * this.viewDur;
-      if (Math.abs(x - this.drag.startX) > 2) this.drag.moved = true;
-      if (this.drag.moved) {
-        this.drag.ev.time = Math.max(0, Math.min(this.duration, Math.round((this.drag.orig + dt) * 100) / 100));
-        this.draw();
-        this.cb.onDragging && this.cb.onDragging(this.drag.ev);
+    if (!this.drag) {
+      if (e.target === this.canvas && this.duration) {
+        const hit = this.hitEvent(e);
+        this.canvas.style.cursor = hit ? (hit.part === 'resize' ? 'ew-resize' : 'grab') : 'default';
       }
-    } else if (this.drag.type === 'scrub') {
+      return;
+    }
+    const { x } = this.evtX(e);
+    const d = this.drag;
+    if (d.type === 'move' || d.type === 'resize') {
+      if (Math.abs(x - d.startX) > 2) d.moved = true;
+      if (!d.moved) return;
+      const dt = ((x - d.startX) / this.w) * this.viewDur;
+      const free = e.altKey;
+      if (d.type === 'move') {
+        let t = Math.max(0, Math.min(this.duration, d.before.time + dt));
+        let s = this.snap(t, d.ev.id, free);
+        // a block may also line up by its end
+        if (isLayer(d.ev) && !s.kind) {
+          const len = Number(d.ev.length) || 0;
+          const se = this.snap(t + len, d.ev.id, free);
+          if (se.kind) s = { t: se.t - len, kind: se.kind };
+        }
+        d.ev.time = Math.max(0, Math.min(this.duration, Math.round(s.t * 1000) / 1000));
+        this.guide = { t: d.ev.time, kind: s.kind || this.isAligned(d.ev.time, d.ev.id) };
+      } else {
+        const end = d.before.time + (Number(d.before.length) || 0) + dt;
+        const s = this.snap(Math.min(this.duration, end), d.ev.id, free);
+        const len = Math.max(0.1, Math.round((s.t - d.ev.time) * 1000) / 1000);
+        d.ev.length = len;
+        this.guide = { t: d.ev.time + len, kind: s.kind || this.isAligned(d.ev.time + len, d.ev.id) };
+      }
+      this.draw();
+      this.cb.onDragging && this.cb.onDragging(d.ev);
+    } else if (d.type === 'scrub') {
       const t = Math.max(0, Math.min(this.duration, this.xt(x)));
       this.cb.onScrub && this.cb.onScrub(t);
     }
@@ -116,15 +199,20 @@ export class Timeline {
 
   onUp() {
     if (!this.drag) return;
-    if (this.drag.type === 'event' && this.drag.moved) this.cb.onMoveEvent && this.cb.onMoveEvent(this.drag.ev.id, this.drag.ev.time);
+    const d = this.drag;
     this.drag = null;
+    this.guide = null;
+    if ((d.type === 'move' || d.type === 'resize') && d.moved) this.cb.onCommit && this.cb.onCommit(d.ev, d.before);
+    this.draw();
   }
 
   onDbl(e) {
     if (!this.duration) return;
     const hit = this.hitEvent(e);
-    if (hit) { this.cb.onEditEvent && this.cb.onEditEvent(hit.id); return; }
-    this.cb.onAddAt && this.cb.onAddAt(Math.max(0, this.xt(this.evtX(e).x)));
+    if (hit) { this.cb.onEditEvent && this.cb.onEditEvent(hit.ev.id); return; }
+    const raw = Math.max(0, this.xt(this.evtX(e).x));
+    const t = this.snapStep > 0 ? this.snap(raw, null, e.altKey).t : raw;
+    this.cb.onAddAt && this.cb.onAddAt(Math.min(this.duration, t));
   }
 
   onWheel(e) {
@@ -172,18 +260,37 @@ export class Timeline {
     const waveTop = RULER, waveBot = H - LANE;
     const mid = (waveTop + waveBot) / 2, amp = (waveBot - waveTop) / 2 - 4;
 
+    // grid
+    if (this.snapStep > 0) {
+      const stepPx = (this.snapStep / this.viewDur) * W;
+      if (stepPx >= 4) {
+        const k0 = Math.ceil((this.viewStart - this.gridOrigin) / this.snapStep);
+        g.strokeStyle = 'rgba(255,255,255,0.06)';
+        g.beginPath();
+        for (let k = k0; ; k++) {
+          const t = this.gridOrigin + k * this.snapStep;
+          if (t > this.viewStart + this.viewDur) break;
+          const x = Math.round(this.tx(t)) + 0.5;
+          g.moveTo(x, waveTop); g.lineTo(x, H);
+        }
+        g.stroke();
+      }
+    }
+
     // trimmed regions
     g.fillStyle = 'rgba(0,0,0,0.45)';
     if (this.startAt > 0) g.fillRect(0, waveTop, Math.max(0, this.tx(this.startAt)), waveBot - waveTop);
     if (this.endAt > 0 && this.endAt < this.duration) g.fillRect(this.tx(this.endAt), waveTop, W, waveBot - waveTop);
 
-    // fade ramps behind waveform
-    const sorted = [...this.events].sort((a, b) => a.time - b.time);
-    for (let i = 0; i < sorted.length; i++) {
-      const ev = sorted[i];
-      const info = this.sceneInfo(ev.sceneId);
+    const looks = this.events.filter((e) => !isLayer(e)).sort((a, b) => a.time - b.time);
+    const layers = this.events.filter(isLayer).sort((a, b) => a.time - b.time);
+
+    // look fade ramps behind waveform
+    for (let i = 0; i < looks.length; i++) {
+      const ev = looks[i];
+      const info = this.info(ev);
       const x0 = this.tx(ev.time);
-      const nextT = sorted[i + 1] ? sorted[i + 1].time : this.duration;
+      const nextT = looks[i + 1] ? looks[i + 1].time : this.duration;
       const x1 = this.tx(Math.min(ev.time + (ev.fade || 0), nextT));
       const xEnd = this.tx(nextT);
       if (xEnd < 0 || x0 > W) continue;
@@ -221,12 +328,42 @@ export class Timeline {
       g.fillText(formatTime(t, step < 1), x + 3, 13);
     }
 
-    // event lane
-    g.fillStyle = '#191914'; g.fillRect(0, H - LANE, W, LANE);
+    // lane background: top row (chases/effects), bottom row (looks)
+    const laneTop = H - LANE;
+    g.fillStyle = '#16160f'; g.fillRect(0, laneTop, W, ROW);
+    g.fillStyle = '#191914'; g.fillRect(0, laneTop + ROW, W, LANE - ROW);
     g.font = '11px Figtree, system-ui, sans-serif';
-    for (const ev of sorted) {
+
+    // chase / effect blocks
+    for (const ev of layers) {
+      const info = this.info(ev);
+      const sel = ev.id === this.selectedId;
+      const x0 = this.tx(ev.time), x1 = this.tx(ev.time + (Number(ev.length) || 0));
+      if (x1 < 0 || x0 > W) continue;
+      const bw = Math.max(4, x1 - x0);
+      g.fillStyle = hexA(info.color, sel ? 0.95 : 0.75);
+      roundRect(g, x0, laneTop + 3, bw, ROW - 6, 4); g.fill();
+      if (sel) { g.strokeStyle = '#fff'; g.lineWidth = 2; roundRect(g, x0, laneTop + 3, bw, ROW - 6, 4); g.stroke(); g.lineWidth = 1; }
+      // fade ramps
+      const fpx = ((Number(ev.fade) || 0) / this.viewDur) * W;
+      if (fpx > 1) {
+        g.fillStyle = 'rgba(0,0,0,0.3)';
+        g.beginPath(); g.moveTo(x0, laneTop + 3); g.lineTo(x0 + Math.min(fpx, bw / 2), laneTop + 3); g.lineTo(x0, laneTop + ROW - 3); g.fill();
+        g.beginPath(); g.moveTo(x1, laneTop + 3); g.lineTo(x1 - Math.min(fpx, bw / 2), laneTop + 3); g.lineTo(x1, laneTop + ROW - 3); g.fill();
+      }
+      // resize handle
+      g.fillStyle = 'rgba(255,255,255,0.5)';
+      g.fillRect(x1 - 3, laneTop + 7, 2, ROW - 14);
+      g.save(); g.beginPath(); g.rect(x0, laneTop, bw - 6, ROW); g.clip();
+      g.fillStyle = textOn(info.color);
+      g.fillText(`${info.kind === 'chase' ? '↻ ' : '✦ '}${info.name}`, x0 + 6, laneTop + ROW / 2 + 4);
+      g.restore();
+    }
+
+    // look flags
+    for (const ev of looks) {
       const x = Math.round(this.tx(ev.time)) + 0.5;
-      const info = this.sceneInfo(ev.sceneId);
+      const info = this.info(ev);
       const sel = ev.id === this.selectedId;
       const label = `${info.name}${ev.fade ? `  ${ev.fade}s` : ''}`;
       const tw = g.measureText(label).width + 12;
@@ -234,18 +371,35 @@ export class Timeline {
       if (x < -tw || x > W + 2) continue;
       g.strokeStyle = sel ? '#fff' : hexA(info.color, 0.9);
       g.lineWidth = sel ? 2 : 1;
-      g.beginPath(); g.moveTo(x, RULER); g.lineTo(x, H - 4); g.stroke();
+      g.beginPath(); g.moveTo(x, RULER); g.lineTo(x, laneTop); g.moveTo(x, laneTop + ROW); g.lineTo(x, H - 4); g.stroke();
       g.fillStyle = sel ? '#ffffff' : info.color;
-      roundRect(g, x, H - LANE + 6, tw, LANE - 12, 4); g.fill();
+      roundRect(g, x, laneTop + ROW + 5, tw, LANE - ROW - 10, 4); g.fill();
       g.fillStyle = sel ? '#000' : textOn(info.color);
-      g.fillText(label, x + 6, H - LANE / 2 + 4);
+      g.fillText(label, x + 6, laneTop + ROW + (LANE - ROW) / 2 + 4);
     }
     g.lineWidth = 1;
+
+    // lining-up guide while dragging
+    if (this.guide) {
+      const gx = Math.round(this.tx(this.guide.t)) + 0.5;
+      const ok = !!this.guide.kind;
+      g.strokeStyle = ok ? '#7fae1e' : '#d4a800';
+      g.setLineDash([5, 4]); g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(gx, 0); g.lineTo(gx, H); g.stroke();
+      g.setLineDash([]); g.lineWidth = 1;
+      const txt = `${formatTime(this.guide.t, true)}${ok ? (this.guide.kind === 'grid' ? '  on grid' : '  lined up') : ''}`;
+      const tw = g.measureText(txt).width + 10;
+      const lx = Math.min(W - tw - 2, gx + 4);
+      g.fillStyle = ok ? '#7fae1e' : '#d4a800';
+      roundRect(g, lx, RULER + 3, tw, 17, 3); g.fill();
+      g.fillStyle = '#111';
+      g.fillText(txt, lx + 5, RULER + 15);
+    }
 
     // cursor
     const cx = Math.round(this.tx(this.cursor)) + 0.5;
     g.strokeStyle = '#8ab8ff'; g.setLineDash([4, 3]);
-    g.beginPath(); g.moveTo(cx, RULER); g.lineTo(cx, H - LANE); g.stroke();
+    g.beginPath(); g.moveTo(cx, RULER); g.lineTo(cx, laneTop); g.stroke();
     g.setLineDash([]);
 
     // playhead
