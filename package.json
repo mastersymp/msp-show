@@ -1,7 +1,7 @@
 {
-  "name": "msp-show",
-  "productName": "MSP Show",
-  "version": "0.1.0",
+  "name": "msp-stageq",
+  "productName": "MSP StageQ",
+  "version": "0.2.0",
   "description": "Audio cue playback with DMX lighting synced to the audio playhead",
   "main": "main.js",
   "type": "commonjs",
@@ -22,8 +22,8 @@
   },
   "author": "MSP",
   "build": {
-    "appId": "com.msp.show",
-    "productName": "MSP Show",
+    "appId": "com.msp.stageq",
+    "productName": "MSP StageQ",
     "npmRebuild": false,
     "files": [
       "main.js",
@@ -34,8 +34,8 @@
     ],
     "fileAssociations": [
       {
-        "ext": "mspshow",
-        "name": "MSP Show file",
+        "ext": "stageq",
+        "name": "MSP StageQ show",
         "role": "Editor"
       }
     ],
@@ -51,7 +51,7 @@
       "hardenedRuntime": false
     },
     "dmg": {
-      "artifactName": "MSP-Show-${version}-mac-${arch}.${ext}"
+      "artifactName": "MSP-StageQ-${version}-mac-${arch}.${ext}"
     },
     "win": {
       "target": [
@@ -61,7 +61,7 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "MSP-Show-Setup-${version}.${ext}"
+      "artifactName": "MSP-StageQ-Setup-${version}.${ext}"
     }
   },
   "repository": {

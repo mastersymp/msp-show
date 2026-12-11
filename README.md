@@ -1,4 +1,4 @@
-# MSP Show
+# MSP StageQ
 
 Show playback for macOS and Windows. It plays audio cues like QLab and runs DMX-512 lighting that follows the song's playhead, much like a Show Buddy or Lightkey timeline. It also sends SMPTE LTC locked to each song.
 
@@ -15,14 +15,14 @@ Show playback for macOS and Windows. It plays audio cues like QLab and runs DMX-
   - A constant 40 Hz refresh, plus a 512-channel monitor
 - **SMPTE LTC out.** Pick any output on your audio interface and a frame rate (24, 25, 29.97 DF or 30). Each cue has its own start timecode, and the LTC is rendered sample-locked to the song.
 - **Grand master and blackout.** Both only touch intensity and colour channels, so movers don't drop.
-- **Show files** (`.mspshow`, JSON) with undo/redo, plus autosave if the app closes unexpectedly.
+- **Show files** (`.stageq`, JSON; older `.mspshow` files still open) with undo/redo, plus autosave if the app closes unexpectedly.
 
 ## Install
 
 Download the latest installer from **Releases** (or from the latest *Build installers* run under Actions):
 
-- **Mac:** `MSP-Show-x.y.z-mac-x64.dmg` (Intel) or `-arm64.dmg` (Apple Silicon). The app is not notarised yet, so the first launch is blocked. Open **System Settings → Privacy & Security** and click **Open Anyway**.
-- **Windows:** `MSP-Show-Setup-x.y.z.exe`. SmartScreen may warn you because the app is unsigned. Click **More info → Run anyway**.
+- **Mac:** `MSP-StageQ-x.y.z-mac-x64.dmg` (Intel) or `-arm64.dmg` (Apple Silicon). The app is not notarised yet, so the first launch is blocked. Open **System Settings → Privacy & Security** and click **Open Anyway**.
+- **Windows:** `MSP-StageQ-Setup-x.y.z.exe`. SmartScreen may warn you because the app is unsigned. Click **More info → Run anyway**.
 
 USB DMX on Windows needs the FTDI VCP driver, which DMXking and Enttec both link to. On macOS the interface shows up as `/dev/cu.usbserial-…`.
 

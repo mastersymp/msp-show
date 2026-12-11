@@ -14,7 +14,7 @@ function createWindow() {
     minWidth: 1100,
     minHeight: 700,
     backgroundColor: '#0e0e0b',
-    title: 'MSP Show',
+    title: 'MSP StageQ',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -90,7 +90,7 @@ ipcMain.handle('show:open', async () => {
   const r = await dialog.showOpenDialog(win, {
     title: 'Open show',
     properties: ['openFile'],
-    filters: [{ name: 'MSP Show', extensions: ['mspshow', 'json'] }],
+    filters: [{ name: 'MSP StageQ show', extensions: ['stageq', 'mspshow', 'json'] }],
   });
   if (r.canceled || !r.filePaths[0]) return null;
   const text = await fs.readFile(r.filePaths[0], 'utf8');
@@ -102,8 +102,8 @@ ipcMain.handle('show:save', async (_e, { filePath, data, saveAs }) => {
   if (!target || saveAs) {
     const r = await dialog.showSaveDialog(win, {
       title: 'Save show',
-      defaultPath: target || 'Untitled.mspshow',
-      filters: [{ name: 'MSP Show', extensions: ['mspshow'] }],
+      defaultPath: target || 'Untitled.stageq',
+      filters: [{ name: 'MSP StageQ show', extensions: ['stageq'] }],
     });
     if (r.canceled || !r.filePath) return null;
     target = r.filePath;

@@ -129,7 +129,7 @@ function redo() {
 
 function updateTitle() {
   const name = S.filePath ? stripExt(basename(S.filePath)) : 'Untitled show';
-  document.title = `${name}${S.dirty ? ' •' : ''} — MSP Show`;
+  document.title = `${name}${S.dirty ? ' •' : ''} — MSP StageQ`;
   $('#showname').textContent = `${name}${S.dirty ? ' (edited)' : ''}`;
 }
 
@@ -921,7 +921,7 @@ function uiLoop() {
 // ---------------------------------------------------------------- file ops
 
 function loadShowData(data, filePath) {
-  if (!data || data.format !== 'msp-show') { toast('Not an MSP Show file', 'error'); return; }
+  if (!data || data.format !== 'msp-show') { toast('Not an MSP StageQ show file', 'error'); return; }
   stopAll(0);
   const base = newShow();
   S.show = { ...base, ...data, stage: { ...DEFAULT_STAGE, ...(data.stage || {}) }, settings: { ...base.settings, ...data.settings, output: { ...base.settings.output, ...(data.settings?.output || {}) }, audio: { ...base.settings.audio, ...(data.settings?.audio || {}) } } };
