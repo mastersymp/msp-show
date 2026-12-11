@@ -158,3 +158,64 @@ export function decodeLtc(samples, sampleRate, rate) {
   }
   return frames;
 }
+
+// Real-time LTC reader for incoming timecode (an audio input). Feed it blocks of
+// samples; it calls onFrame({h, m, s, f, drop}) at the end of every frame it decodes.
+// The bit length is learned from the signal, so it works at any frame rate and
+// sample rate, and copes with level changes (it only looks at zero crossings).
+const SYNC = 0b0011111111111101; // bits 64..79 as sent, first bit = MSB here
+export class LtcReader {
+  constructor(onFrame) {
+    this.onFrame = onFrame;
+    this.reset();
+  }
+  reset() {
+    this.prev = 0; this.since = 0; this.period = 0; this.learn = [];
+    this.halfPending = false; this.shift = 0; this.bits = new Uint8Array(80); this.n = 0;
+    this.lastFrameAt = 0; this.samples = 0;
+  }
+  push(block) {
+    for (let i = 0; i < block.length; i++) {
+      const v = block[i];
+      this.since++;
+      this.samples++;
+      // hysteresis around zero against noise
+      const sign = v > 0.02 ? 1 : v < -0.02 ? -1 : this.prev;
+      if (sign !== this.prev && this.prev !== 0) { this.edge(this.since); this.since = 0; }
+      if (sign !== 0) this.prev = sign;
+    }
+  }
+  edge(d) {
+    if (!this.period) {
+      this.learn.push(d);
+      if (this.learn.length >= 40) {
+        const sorted = [...this.learn].sort((a, b) => a - b);
+        this.period = sorted[Math.floor(sorted.length * 0.9)]; // longest (full-bit) intervals
+        this.learn = [];
+      }
+      return;
+    }
+    if (d > this.period * 1.6 || d < this.period * 0.25) { this.halfPending = false; this.period = 0; return; } // lost lock: relearn
+    if (d > this.period * 0.75) { this.halfPending = false; this.bit(0); this.period += (d - this.period) * 0.05; }
+    else if (this.halfPending) { this.halfPending = false; this.bit(1); }
+    else this.halfPending = true;
+  }
+  bit(b) {
+    this.bits.copyWithin(0, 1); this.bits[79] = b;
+    this.shift = ((this.shift << 1) | b) & 0xffff;
+    if (this.n < 80) this.n++;
+    if (this.shift === SYNC && this.n >= 80) {
+      const fb = this.bits;
+      const val = (st, k) => { let x = 0; for (let j = 0; j < k; j++) x |= fb[st + j] << j; return x; };
+      const tc = { h: val(48, 4) + val(56, 2) * 10, m: val(32, 4) + val(40, 3) * 10, s: val(16, 4) + val(24, 3) * 10, f: val(0, 4) + val(8, 2) * 10, drop: fb[10] === 1 };
+      if (tc.h < 24 && tc.m < 60 && tc.s < 60 && tc.f < 30) { this.lastFrameAt = this.samples; this.onFrame && this.onFrame(tc); }
+    }
+  }
+}
+
+// {h,m,s,f} -> seconds, at a rate key ('25', '29.97df'...).
+export function tcToSeconds(tc, rate) {
+  const r = rateInfo(rate);
+  const n = parseTimecode(`${tc.h}:${tc.m}:${tc.s}:${tc.f}`, rate);
+  return n == null ? null : n / r.real;
+}

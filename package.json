@@ -1,7 +1,7 @@
 {
   "name": "msp-stageq",
   "productName": "MSP StageQ",
-  "version": "0.7.0",
+  "version": "0.9.0",
   "description": "Audio cue playback with DMX lighting synced to the audio playhead",
   "main": "main.js",
   "type": "commonjs",
@@ -48,7 +48,10 @@
         "dmg"
       ],
       "identity": "-",
-      "hardenedRuntime": false
+      "hardenedRuntime": false,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "MSP StageQ listens to an audio input only when you turn on incoming SMPTE timecode (chase)."
+      }
     },
     "dmg": {
       "artifactName": "MSP-StageQ-${version}-mac-${arch}.${ext}"

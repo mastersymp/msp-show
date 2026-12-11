@@ -279,6 +279,17 @@ app.whenReady().then(async () => {
     await sleep(150);
     const aligned = await js(`(() => { const f = window.__msp.S.show.fixtures; return f[0].stage.x === f[1].stage.x; })()`);
     check('stage guide lines fixtures up', aligned);
+    // Light the set: a red and a blue par throw coloured light on the backdrop, mixing where they overlap.
+    const setLight = await js(`(() => {
+      const c = document.createElement('canvas'); c.style.cssText = 'position:fixed;left:0;top:0;width:400px;height:250px'; document.body.appendChild(c);
+      c.getContext('2d', { willReadFrequently: true }); const v = new window.__msp.StageView(c);
+      const fxs = [{ id: 'a', name: 'A', profile: 'drgb', address: 1, stage: { x: 0.4, y: 0.15, shape: 'par', angle: 0, beam: 1 } },
+                   { id: 'b', name: 'B', profile: 'drgb', address: 5, stage: { x: 0.6, y: 0.15, shape: 'par', angle: 0, beam: 1 } }];
+      const f = new Uint8Array(512); f.set([255, 255, 0, 0, 255, 0, 0, 255]);
+      const px = (real, x, y) => { v.draw(fxs, f, { background: '#000000', floor: 0.8, haze: 0, showLabels: false, realistic: real, wall: '#ffffff', floorTone: '#ffffff', ambient: 0 }); const d = c.getContext('2d').getImageData(Math.round(x * c.width), Math.round(y * c.height), 1, 1).data; return [d[0], d[1], d[2]]; };
+      const out = { redWall: px(true, 0.3, 0.55), mix: px(true, 0.5, 0.79), off: px(false, 0.3, 0.55) };
+      c.remove(); return out; })()`);
+    check('light the set: coloured spill and blending on the backdrop', setLight.redWall[0] > 40 && setLight.redWall[0] > setLight.redWall[2] * 2 && setLight.mix[0] > 40 && setLight.mix[2] > 40 && setLight.off[0] < setLight.redWall[0], JSON.stringify(setLight));
     await js(`document.querySelector('#tabs button[data-tab="show"]').click()`);
     await sleep(200);
     // ---- Fixture library
@@ -316,6 +327,30 @@ app.whenReady().then(async () => {
     check('update version compare', await js(`window.__msp.isNewer('v0.10.0', '0.9.9') && !window.__msp.isNewer('v0.4.0', '0.4.0')`));
     const saved = await js(`JSON.parse(localStorage.getItem('msp-autosave')).dirty`);
     check('autosave marks unsaved changes for recovery', saved === true, String(saved));
+    // MIDI: a mapped note toggles blackout; MSC GO with a cue number fires that cue; MSC STOP pauses.
+    const bo0 = await js(`window.__msp.S.blackout`);
+    await js(`(() => { const m = window.__msp; m.mutate(() => { m.midiMap().map['note:1:60'] = 'blackout'; }); m.handleMidi([0x90, 60, 100]); m.handleMidi([0x80, 60, 0]); })()`);
+    check('MIDI note mapped to blackout', (await js(`window.__msp.S.blackout`)) === !bo0);
+    await js(`window.__msp.handleMidi([0x90, 60, 100])`);
+    const cueNum = await js(`window.__msp.S.show.cues[0].number`);
+    await js(`window.__msp.handleMidi([0xf0, 0x7f, 0x7f, 0x02, 0x01, 0x01, ...Array.from(${JSON.stringify(String(cueNum))}, (ch) => ch.charCodeAt(0)), 0xf7])`);
+    await sleep(500);
+    const mscRun = await js(`(() => { const m = window.__msp; const r = m.S.runs.get(m.S.show.cues[0].id); return !!r && !r.paused; })()`);
+    await js(`window.__msp.handleMidi([0xf0, 0x7f, 0x7f, 0x02, 0x01, 0x02, 0xf7])`);
+    const mscPaused = await js(`(() => { const m = window.__msp; const r = m.S.runs.get(m.S.show.cues[0].id); return !!r && r.paused; })()`);
+    check('MSC GO fires the numbered cue and STOP pauses it', mscRun && mscPaused, `${mscRun} ${mscPaused}`);
+    await js(`window.__msp.stopAll(0)`);
+    await sleep(200);
+    // Incoming LTC: lights follow the cue whose TC range covers it, then hold when it stops.
+    const chaseInfo = await js(`(() => { const m = window.__msp; m.prefs.ltcInEnabled = true; m.chase.hold = false;
+      const c = m.S.show.cues[0]; c.timecode.start = '01:00:00:00'; m.S.show.settings.audio.ltcRate = '25';
+      m.feedLtc(3600 + 2, 1.0); return { tc: m.chase.tc }; })()`);
+    await sleep(150);
+    const ch1 = await js(`(() => { const L = window.__msp.S.lightSource; return { type: L.type, pos: L.pos, tc: document.querySelector('#clock-tc').textContent }; })()`);
+    check('incoming LTC drives the song timeline', ch1.type === 'chase' && Math.abs(ch1.pos - 3.1) < 0.25 && ch1.tc.startsWith('01:00:02'), JSON.stringify({ ...ch1, decoded: chaseInfo.tc }));
+    await sleep(1200);
+    check('lights hold when timecode stops', (await js(`window.__msp.S.lightSource.type`)) === 'static');
+    await js(`(() => { const m = window.__msp; m.prefs.ltcInEnabled = false; m.chase.reader = null; m.S.show.settings.audio.ltcRate = '30'; })()`);
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'F1' });
     await sleep(300);
     await win.webContents.capturePage().then((img) => fs.writeFileSync('/tmp/msp-e2e/help.png', img.toPNG()));

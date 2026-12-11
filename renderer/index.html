@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:" />
   <title>MSP StageQ</title>
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -187,6 +187,12 @@
           <label>Floor <input type="range" id="stage-floor" min="50" max="98" /></label>
           <label>Haze <input type="range" id="stage-haze" min="0" max="100" /></label>
           <label><input type="checkbox" id="stage-labels" /> Labels</label>
+          <label title="The backdrop and floor show the light the fixtures throw on them, with colours mixing where beams overlap"><input type="checkbox" id="stage-real" /> Light the set</label>
+          <label title="What colour the backdrop is under white light">Set <input type="color" id="stage-wall" /></label>
+          <label title="What colour the floor is under white light">Floor <input type="color" id="stage-floortone" /></label>
+          <button id="stage-backdrop" title="A photo of your stage, venue or backdrop. The lights fall on it.">Backdrop image…</button>
+          <button id="stage-backdrop-clear" class="link hidden">remove image</button>
+          <input type="file" id="stage-backdrop-file" accept="image/*" class="hidden" />
         </div>
         <canvas id="stage-canvas"></canvas>
       </div>

@@ -5,7 +5,8 @@ import {
 import { AudioEngine } from './audio.js';
 import { Timeline, hexA, textOn, isLayer } from './timeline.js';
 import { EFFECT_TYPES, newChase, newEffect, applyChase, applyEffect, applyTimelineLayers, tapTempo, beatSeconds } from './fx.js';
-import { LTC_RATES, parseTimecode, tcAtPosition, formatTc } from './ltc.js';
+import { LTC_RATES, parseTimecode, tcAtPosition, formatTc, LtcReader, tcToSeconds, rateInfo, renderLtc } from './ltc.js';
+import { parseMidi, midiKey, describeMidiKey, mscForUs } from './midi.js';
 import { StageView, SHAPES, DEFAULT_STAGE, defaultPlacement, STAGE_GRID } from './stage.js';
 import { ACTIONS, WORKS_WHILE_TYPING, mergeKeymap, defaultKeymap, comboFromEvent, findAction, formatCombo } from './keymap.js';
 import { HELP_SECTIONS } from './help.js';
@@ -14,7 +15,7 @@ const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
 
 // ---------------------------------------------------------------- per-computer preferences
 
-const DEFAULT_PREFS = { goGuardMs: 400, confirmQuit: true, followPlayhead: true, splash: true, dmxRate: 40, autoConnect: true, seenHelp: false, inspectorPos: 'under', showStage: true, panicLights: true, checkUpdates: true, backupMinutes: 3 };
+const DEFAULT_PREFS = { goGuardMs: 400, confirmQuit: true, followPlayhead: true, splash: true, dmxRate: 40, autoConnect: true, seenHelp: false, inspectorPos: 'under', showStage: true, panicLights: true, checkUpdates: true, backupMinutes: 3, midiIn: '', ltcInEnabled: false, ltcInDevice: '', ltcInCh: 1, ltcFreewheel: 1 };
 let prefs = { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem('msp-prefs') || '{}') };
 function savePrefs() { localStorage.setItem('msp-prefs', JSON.stringify(prefs)); }
 let keymap = mergeKeymap(JSON.parse(localStorage.getItem('msp-keymap') || 'null'));
@@ -44,6 +45,8 @@ function newShow() {
       defaultFade: 1,
       stopFade: 2,
       house: { mode: 'white', sceneId: '', level: 70, fade: 1 },
+      midi: { map: {}, mscDevice: 127 },
+      chase: { mode: 'lights' },
     },
     stage: { ...DEFAULT_STAGE },
   };
@@ -424,11 +427,13 @@ function onRunEnded(run, why) {
 }
 
 function stopAll(fade) {
+  if (chase.reader) chase.hold = true; // don't let incoming timecode restart it until the timecode stops
   for (const run of [...S.runs.values()]) audio.stop(run, fade);
 }
 
 function panic() {
   stopAll(0.05);
+  if (S.lightSource.type === 'chase') S.lightSource = { type: 'static' };
   if (S.lightSource.type === 'fade' || S.lightSource.type === 'timeline') S.lightSource = { type: 'static' };
   if (prefs.panicLights !== false) {
     releaseAllLive(); S.layers.clear();
@@ -500,6 +505,9 @@ function computeShowLook() {
     const run = S.runs.get(src.cueId);
     const c = cueById(src.cueId);
     if (run && c) S.look = timelineLook(src.base, c.events || [], audio.position(run), scenesById(), S.show.fixtures, S.sceneCache);
+  } else if (src.type === 'chase') {
+    const c = cueById(src.cueId);
+    if (c) S.look = timelineLook(src.base, c.events || [], src.pos, scenesById(), S.show.fixtures, S.sceneCache);
   } else if (src.type === 'preview') {
     const c = cueById(src.cueId);
     if (c) S.look = timelineLook(src.base, c.events || [], S.cursor.get(c.id) || 0, scenesById(), S.show.fixtures, S.sceneCache);
@@ -507,10 +515,10 @@ function computeShowLook() {
   const ctx = fxContext();
   // Chase/effect blocks on the song timeline sit on top of its looks.
   let out = Float32Array.from(S.look);
-  if (src.type === 'timeline' || src.type === 'preview') {
+  if (src.type === 'timeline' || src.type === 'preview' || src.type === 'chase') {
     const c = cueById(src.cueId);
     const run = S.runs.get(src.cueId);
-    const t = src.type === 'timeline' ? (run ? audio.position(run) : null) : (c ? S.cursor.get(c.id) || 0 : null);
+    const t = src.type === 'timeline' ? (run ? audio.position(run) : null) : src.type === 'chase' ? src.pos : (c ? S.cursor.get(c.id) || 0 : null);
     if (c && t != null) applyTimelineLayers(out, c.events || [], t, ctx);
   }
   // Live buttons on top, in the order they were fired (latest wins).
@@ -632,6 +640,7 @@ function tap() {
 
 let lastSent = 0;
 function lightingTick() {
+  chaseTick();
   const frame = computeLook();
   let changed = false;
   for (let i = 0; i < 512; i++) if (frame[i] !== S.lastFrame[i]) { changed = true; break; }
@@ -1300,6 +1309,9 @@ function renderLiveSide() {
         <label>Key or foot pedal <span>${b.key ? `<span class="kbd">${esc(formatCombo(b.key, IS_MAC))}</span>` : '<span class="muted">none</span>'}
           <button data-act="set-key" class="kbd ${liveCapture === b.id ? 'capturing' : ''}">${liveCapture === b.id ? 'Press a key…' : 'Set'}</button>
           ${b.key ? '<button data-act="clear-key" class="link">clear</button>' : ''}</span></label>
+        <label>MIDI <span>${midiKeysFor(`live:${b.id}`).map((k) => `<span class="kbd">${esc(describeMidiKey(k))}</span>`).join(' ') || '<span class="muted">none</span>'}
+          <button data-act="midi-learn" class="kbd ${midi.learn === `live:${b.id}` ? 'capturing' : ''}">${midi.learn === `live:${b.id}` ? 'Play a note or pad…' : 'Learn'}</button>
+          ${midiKeysFor(`live:${b.id}`).length ? '<button data-act="midi-clear" class="link">clear</button>' : ''}</span></label>
       </div>
       <p class="muted small">Most USB foot pedals type a key (often Page Down, an arrow or Space). Click Set and press the pedal. On the Live page, button keys take priority over the normal shortcuts.</p>
       <p><button data-act="dup">Duplicate</button> <button data-act="del" class="danger">Delete button</button></p>`;
@@ -1401,6 +1413,8 @@ function wireLive() {
     const b = buttonById(S.selectedButtonId); if (!b) return;
     if (act === 'set-key') { liveCapture = b.id; renderLiveSide(); }
     if (act === 'clear-key') { mutate(() => { b.key = ''; }, { render: false }); renderLive(); }
+    if (act === 'midi-learn') { const a = `live:${b.id}`; midi.learn = midi.learn === a ? null : a; if (midi.learn) startMidi(); renderLiveSide(); }
+    if (act === 'midi-clear') { mutate(() => { for (const k of midiKeysFor(`live:${b.id}`)) delete midiMap().map[k]; }, { render: false }); renderLiveSide(); }
     if (act === 'color-auto') { mutate(() => { b.color = ''; }, { render: false }); renderLive(); }
     if (act === 'dup') { mutate(() => { const c = { ...b, id: uid('lb'), key: '' }; liveButtons().splice(liveButtons().indexOf(b) + 1, 0, c); S.selectedButtonId = c.id; }, { render: false }); renderLive(); }
     if (act === 'del') { releaseLive(b.id); mutate(() => { const i = liveButtons().indexOf(b); liveButtons().splice(i, 1); S.selectedButtonId = (liveButtons()[i] || liveButtons()[i - 1] || {}).id || null; }, { render: false }); renderLive(); }
@@ -1513,7 +1527,7 @@ async function renderSettings() {
   const el = $('#settings-panel');
   const o = S.show.settings.output;
   const a = S.show.settings.audio;
-  const [ports, devices] = await Promise.all([window.msp.listSerialPorts(), AudioEngine.listOutputDevices()]);
+  const [ports, devices, chaseHtml] = await Promise.all([window.msp.listSerialPorts(), AudioEngine.listOutputDevices(), renderChaseSection()]);
   const max = audio.maxChannels;
   const chOpts = (sel, withOff) => (withOff ? [`<option value="0" ${!Number(sel) ? 'selected' : ''}>Off</option>`] : [])
     .concat(Array.from({ length: max }, (_, i) => `<option value="${i + 1}" ${Number(sel) === i + 1 ? 'selected' : ''}>${i + 1}</option>`)).join('');
@@ -1522,7 +1536,7 @@ async function renderSettings() {
   el.innerHTML = `
     <div class="settings-layout">
     <nav class="set-nav">
-      ${[['dmx', 'DMX output'], ['audio', 'Audio & timecode'], ['show', 'Show defaults'], ['backups', 'Autosave & backups'], ['live', 'Live show'], ['appearance', 'Appearance'], ['keys', 'Keyboard shortcuts'], ['about', 'About']]
+      ${[['dmx', 'DMX output'], ['audio', 'Audio & timecode'], ['midi', 'MIDI'], ['show', 'Show defaults'], ['backups', 'Autosave & backups'], ['live', 'Live show'], ['appearance', 'Appearance'], ['keys', 'Keyboard shortcuts'], ['about', 'About']]
         .map(([id, n]) => `<button data-sec="${id}">${n}</button>`).join('')}
     </nav>
     <div class="set-body">
@@ -1567,7 +1581,9 @@ async function renderSettings() {
         <label>Frame rate <select id="au-rate">${Object.entries(LTC_RATES).map(([k, r]) => `<option value="${k}" ${k === a.ltcRate ? 'selected' : ''}>${r.label}</option>`).join('')}</select></label>
         <label>Level <input id="au-ltclevel" type="number" min="-40" max="0" step="1" value="${a.ltcLevelDb}" class="num" /> dBFS</label>
         <p class="muted small">Each audio cue sends LTC that is sample-locked to the song. Set each cue's start timecode in its inspector. Keep LTC on its own output, never on the PA.</p>
-      </div>`)}
+      </div>
+      ${chaseHtml}`)}
+    ${sec('midi', 'MIDI', `<div class="midi-body">${renderMidiSection()}</div>`, 'Notes, CCs and program changes can fire GO, cues, live buttons and more. MIDI Show Control (MSC) GO / STOP / RESUME works with no setup. The input choice is saved on this computer; mappings are saved with the show.')}
     ${sec('show', 'Show defaults', `
       <div class="grid col">
         <label>New look fade <input id="def-fade" type="number" min="0" step="0.1" value="${S.show.settings.defaultFade}" class="num" /> s</label>
@@ -1678,6 +1694,270 @@ function renderAll() {
   preloadAround();
 }
 
+// ---------------------------------------------------------------- MIDI input
+
+// Things a MIDI note / CC / program change can do (besides live buttons and cues).
+const MIDI_ACTIONS = [
+  ['go', 'GO'], ['panic', 'Panic'], ['pause', 'Pause / resume all audio'], ['stopAll', 'Fade out all audio'],
+  ['blackout', 'Blackout on / off'], ['house', 'House lights on / off'], ['standbyUp', 'Move standby up'],
+  ['standbyDown', 'Move standby down'], ['tapTempo', 'Tap tempo'], ['releaseLive', 'Release all live buttons'],
+  ['sandbox', 'Sandbox on / off'], ['gm', 'Grand master (CC fader)'], ['liveMaster', 'Live master (CC fader)'],
+];
+const midi = { access: null, learn: null, last: '', ccState: new Map(), error: '' };
+const midiMap = () => { const s = S.show.settings; if (!s.midi) s.midi = { map: {}, mscDevice: 127 }; if (!s.midi.map) s.midi.map = {}; return s.midi; };
+const midiKeysFor = (action) => Object.entries(midiMap().map).filter(([, a]) => a === action).map(([k]) => k);
+function midiActionLabel(a) {
+  if (a.startsWith('live:')) { const b = buttonById(a.slice(5)); return b ? `Live button: ${b.label || refInfo(b.ref).name}` : 'Live button (deleted)'; }
+  if (a.startsWith('cue:')) { const c = cueById(a.slice(4)); return c ? `Fire cue ${c.number} ${c.name}` : 'Cue (deleted)'; }
+  return (MIDI_ACTIONS.find(([id]) => id === a) || [a, a])[1];
+}
+
+async function startMidi() {
+  if (midi.access) { attachMidiInputs(); return; }
+  if (!navigator.requestMIDIAccess) { midi.error = 'MIDI is not available on this computer'; return; }
+  try {
+    midi.access = await navigator.requestMIDIAccess({ sysex: true });
+    midi.error = '';
+    midi.access.onstatechange = () => { attachMidiInputs(); if ($('#tab-settings').classList.contains('active')) refreshMidiSection(); };
+    attachMidiInputs();
+  } catch (e) { midi.error = `MIDI could not start: ${e.message || e}`; }
+}
+function attachMidiInputs() {
+  if (!midi.access) return;
+  for (const inp of midi.access.inputs.values()) {
+    const use = prefs.midiIn !== 'off' && (!prefs.midiIn || prefs.midiIn === inp.name);
+    inp.onmidimessage = use ? (ev) => handleMidi(ev.data, inp.name) : null;
+  }
+}
+const midiInputNames = () => (midi.access ? [...midi.access.inputs.values()].map((i) => i.name) : []);
+
+function handleMidi(bytes, from = '') {
+  const m = parseMidi(bytes);
+  if (!m) return;
+  const key = midiKey(m);
+  midi.last = m.type === 'msc' ? `MSC ${m.command.toUpperCase()}${m.cue ? ` cue ${m.cue}` : ''} (device ${m.device})` : `${describeMidiKey(key)}${m.type === 'noteoff' ? ' off' : ''} = ${m.value}`;
+  const lastEl = $('#midi-last'); if (lastEl) lastEl.textContent = `${midi.last}${from ? ` from ${from}` : ''}`;
+  if (m.type === 'msc') { handleMsc(m); return; }
+  if (midi.learn && m.type !== 'noteoff') {
+    const action = midi.learn;
+    midi.learn = null;
+    mutate(() => { midiMap().map[key] = action; }, { render: false });
+    toast(`${describeMidiKey(key)} now does "${midiActionLabel(action)}"`);
+    refreshMidiSection(); if (action.startsWith('live:')) renderLiveSide();
+    return;
+  }
+  const action = midiMap().map[key];
+  if (!action) return;
+  // Note on / program change = press. CC: crossing the middle = press / release.
+  let edge = null;
+  if (m.type === 'note' || m.type === 'pc') edge = 'down';
+  else if (m.type === 'noteoff') edge = 'up';
+  else if (m.type === 'cc') {
+    const was = midi.ccState.get(key) ?? 0; midi.ccState.set(key, m.value);
+    if (was < 64 && m.value >= 64) edge = 'down'; else if (was >= 64 && m.value < 64) edge = 'up';
+  }
+  if (action === 'gm' || action === 'liveMaster') {
+    if (m.type !== 'cc') return;
+    const v = Math.round((m.value / 127) * 100);
+    if (action === 'gm') { S.master = v / 100; $('#gm').value = v; $('#gm-val').textContent = `${v}%`; }
+    else { S.liveMaster = v / 100; const lm = $('#live-master'); if (lm) lm.value = v; }
+    return;
+  }
+  if (action.startsWith('live:')) {
+    const id = action.slice(5);
+    if (edge === 'down') pressLive(id); else if (edge === 'up') unpressLive(id);
+    return;
+  }
+  if (edge !== 'down') return;
+  if (action.startsWith('cue:')) { const c = cueById(action.slice(4)); if (c) fireCue(c); return; }
+  runAction(action);
+}
+
+function handleMsc(m) {
+  if (!mscForUs(m, Number(midiMap().mscDevice ?? 127))) return;
+  const c = m.cue ? cues().find((x) => String(x.number) === m.cue || parseFloat(x.number) === parseFloat(m.cue)) : null;
+  if (m.cue && !c) { toast(`MSC: there is no cue ${m.cue}`, 'error'); return; }
+  if (m.command === 'go') {
+    if (!c) { go(); return; }
+    const nxt = cues()[cueIndex(c.id) + 1];
+    S.selectedCueId = nxt ? nxt.id : c.id; S.standbyEnd = !nxt;
+    renderAll(); fireCue(c);
+  } else if (m.command === 'stop') {
+    if (c) { const r = S.runs.get(c.id); if (r) audio.stop(r, 0.05); }
+    else for (const r of S.runs.values()) audio.pause(r);
+    renderCueList();
+  } else if (m.command === 'resume') {
+    for (const r of S.runs.values()) if (!c || r.cueId === c.id) audio.resume(r);
+    renderCueList();
+  } else if (m.command === 'all_off' || m.command === 'reset') panic();
+}
+
+function renderMidiSection() {
+  const mm = midiMap();
+  const names = midiInputNames();
+  const rows = Object.entries(mm.map).sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+  const cueOpts = cues().map((c) => `<option value="cue:${c.id}">Fire cue ${esc(c.number)} ${esc(c.name)}</option>`).join('');
+  const liveOpts = liveButtons().map((b) => `<option value="live:${b.id}">Live button: ${esc(b.label || refInfo(b.ref).name)}</option>`).join('');
+  return `
+    <div class="grid col">
+      <label>Listen to <select id="pref-midiIn">
+        <option value="" ${!prefs.midiIn ? 'selected' : ''}>All MIDI inputs</option>
+        ${names.map((n) => `<option value="${esc(n)}" ${prefs.midiIn === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+        ${prefs.midiIn && prefs.midiIn !== 'off' && !names.includes(prefs.midiIn) ? `<option value="${esc(prefs.midiIn)}" selected>${esc(prefs.midiIn)} (not connected)</option>` : ''}
+        <option value="off" ${prefs.midiIn === 'off' ? 'selected' : ''}>Off</option>
+      </select></label>
+      <span class="muted small">${midi.error ? esc(midi.error) : names.length ? `${names.length} MIDI input${names.length === 1 ? '' : 's'} found.` : 'No MIDI inputs found. Plug one in and it shows up here.'}</span>
+      <span class="small">Last received: <span id="midi-last" class="mono">${esc(midi.last || 'nothing yet')}</span></span>
+      <label>MIDI Show Control device ID <input id="midi-msc" type="number" min="0" max="127" value="${Number(mm.mscDevice ?? 127)}" class="num" /> <span class="muted small">127 = respond to all</span></label>
+    </div>
+    <h3>Mappings</h3>
+    <table class="keys">${rows.length ? rows.map(([k, a]) => `<tr><td class="kl">${esc(describeMidiKey(k))}</td><td>${esc(midiActionLabel(a))}</td><td><button class="link" data-midi-del="${esc(k)}">remove</button></td></tr>`).join('') : '<tr><td class="muted">No mappings yet</td></tr>'}</table>
+    <p><select id="midi-learn-action">
+      <optgroup label="Show">${MIDI_ACTIONS.map(([id, n]) => `<option value="${id}">${esc(n)}</option>`).join('')}</optgroup>
+      ${liveOpts ? `<optgroup label="Live buttons">${liveOpts}</optgroup>` : ''}
+      ${cueOpts ? `<optgroup label="Cues">${cueOpts}</optgroup>` : ''}
+    </select> <button id="midi-learn" class="${midi.learn ? 'capturing' : ''}">${midi.learn ? 'Waiting for MIDI… (click to cancel)' : 'Learn'}</button></p>`;
+}
+function refreshMidiSection() {
+  const body = $('#set-midi .midi-body');
+  if (body) body.innerHTML = renderMidiSection();
+}
+
+// ---------------------------------------------------------------- incoming timecode (LTC chase)
+
+// Lights (and optionally audio) follow SMPTE LTC arriving on an audio input.
+// The audio cue whose "TC at file start" range covers the incoming time is the one followed.
+const chase = { hold: false, ctx: null, stream: null, node: null, reader: null, lastSec: null, lastAt: 0, tc: null, cueId: null, starting: false, error: '', level: 0 };
+
+async function startChase() {
+  stopChase();
+  if (!prefs.ltcInEnabled) return;
+  chase.error = '';
+  try {
+    chase.stream = await navigator.mediaDevices.getUserMedia({ audio: {
+      deviceId: prefs.ltcInDevice ? { exact: prefs.ltcInDevice } : undefined,
+      echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: Math.max(2, Number(prefs.ltcInCh) || 1) },
+    } });
+  } catch (e) { chase.error = `Can't open the timecode input: ${e.message || e.name}`; toast(chase.error, 'error'); refreshChaseStatus(); return; }
+  chase.ctx = new AudioContext({ latencyHint: 'interactive' });
+  const src = chase.ctx.createMediaStreamSource(chase.stream);
+  const n = Math.max(1, src.channelCount || 2);
+  const splitter = chase.ctx.createChannelSplitter(Math.max(n, Number(prefs.ltcInCh) || 1));
+  src.connect(splitter);
+  // ScriptProcessor is deprecated but runs everywhere with no extra file; 1024 samples is ~21 ms.
+  chase.node = chase.ctx.createScriptProcessor(1024, 1, 1);
+  splitter.connect(chase.node, Math.min(n, Number(prefs.ltcInCh) || 1) - 1, 0);
+  const mute = chase.ctx.createGain(); mute.gain.value = 0;
+  chase.node.connect(mute).connect(chase.ctx.destination);
+  chase.reader = new LtcReader(onChaseFrame);
+  chase.node.onaudioprocess = (ev) => {
+    const d = ev.inputBuffer.getChannelData(0);
+    let pk = 0; for (let i = 0; i < d.length; i += 8) pk = Math.max(pk, Math.abs(d[i]));
+    chase.level = pk;
+    chase.reader.push(d);
+  };
+}
+
+function stopChase() {
+  if (chase.node) { chase.node.onaudioprocess = null; try { chase.node.disconnect(); } catch {} }
+  if (chase.stream) for (const t of chase.stream.getTracks()) t.stop();
+  if (chase.ctx) chase.ctx.close().catch(() => {});
+  Object.assign(chase, { ctx: null, stream: null, node: null, reader: null, lastSec: null, tc: null });
+  if (S.lightSource.type === 'chase') S.lightSource = { type: 'static' };
+}
+
+function onChaseFrame(tc) {
+  const rate = S.show.settings.audio.ltcRate;
+  const sec = tcToSeconds(tc, rate);
+  if (sec == null) return;
+  // A frame is decoded as its last bit arrives, so it's one frame old by now.
+  chase.lastSec = sec + 1 / rateInfo(rate).real;
+  chase.lastAt = performance.now() / 1000;
+  chase.tc = tc;
+}
+
+const chaseMode = () => S.show.settings.chase?.mode || 'lights';
+// Incoming time now (extrapolated between frames), or null once timecode has stopped.
+function chaseTime() {
+  if (chase.lastSec == null) return null;
+  const age = performance.now() / 1000 - chase.lastAt;
+  return age > (Number(prefs.ltcFreewheel) || 1) ? null : chase.lastSec + age;
+}
+
+function cueAtTimecode(t) {
+  const rate = S.show.settings.audio.ltcRate;
+  const real = rateInfo(rate).real;
+  for (const c of cues()) {
+    if (c.type !== 'audio') continue;
+    const st = parseTimecode(c.timecode?.start, rate);
+    if (st == null) continue;
+    const pos = t - st / real;
+    const end = c.endAt || c.duration || 0;
+    if (pos >= (c.startAt || 0) && (end ? pos < end : pos < 24 * 3600)) return { c, pos };
+  }
+  return null;
+}
+
+function chaseTick() {
+  if (!prefs.ltcInEnabled || !chase.reader) return;
+  const t = chaseTime();
+  if (t == null) chase.hold = false;
+  if (chase.hold) return;
+  const hit = t == null ? null : cueAtTimecode(t);
+  if (chaseMode() === 'audio') {
+    if (!hit) {
+      // Timecode stopped or left every cue: stop what chase started.
+      if (chase.cueId) { const r = S.runs.get(chase.cueId); if (r) audio.stop(r, 0.1); chase.cueId = null; }
+      return;
+    }
+    if (chase.cueId && chase.cueId !== hit.c.id) { const r = S.runs.get(chase.cueId); if (r) audio.stop(r, 0.1); }
+    chase.cueId = hit.c.id;
+    const run = S.runs.get(hit.c.id);
+    if (!run) { if (!chase.starting) { chase.starting = true; fireCue(hit.c, hit.pos).finally(() => { chase.starting = false; }); } }
+    else if (run.paused) audio.resume(run);
+    else if (Math.abs(audio.position(run) - hit.pos) > 0.15) audio.seek(run, hit.pos);
+    return;
+  }
+  // Lights only: hold the last look when timecode stops.
+  if (!hit) { if (S.lightSource.type === 'chase' && t == null) S.lightSource = { type: 'static' }; return; }
+  if (S.lightSource.type !== 'chase' || S.lightSource.cueId !== hit.c.id) {
+    S.lightSource = { type: 'chase', cueId: hit.c.id, base: Float32Array.from(S.look), pos: hit.pos };
+  } else S.lightSource.pos = hit.pos;
+}
+
+function refreshChaseStatus() {
+  const el = $('#ltcin-status'); if (!el) return;
+  if (!prefs.ltcInEnabled) { el.textContent = 'Off'; return; }
+  if (chase.error) { el.textContent = chase.error; return; }
+  const t = chaseTime();
+  const rate = S.show.settings.audio.ltcRate;
+  if (t == null) { el.textContent = `Waiting for timecode… (input level ${Math.round(chase.level * 100)}%)`; return; }
+  const hit = cueAtTimecode(t);
+  el.textContent = `Receiving ${formatTc(chase.tc, rate)}${hit ? `: following cue ${hit.c.number} ${hit.c.name} at ${formatTime(hit.pos)}` : ': no cue at this time'}`;
+}
+
+async function renderChaseSection() {
+  let inputs = [];
+  try { inputs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications'); } catch {}
+  return `
+    <h3>Timecode in (chase)</h3>
+    <div class="grid col">
+      <label><input type="checkbox" id="pref-ltcInEnabled" ${prefs.ltcInEnabled ? 'checked' : ''}/> Follow incoming SMPTE LTC</label>
+      <label>Input device <select id="pref-ltcInDevice">
+        <option value="">System default input</option>
+        ${inputs.map((d) => `<option value="${esc(d.deviceId)}" ${d.deviceId === prefs.ltcInDevice ? 'selected' : ''}>${esc(d.label || 'Input device')}</option>`).join('')}
+      </select></label>
+      <label>On input <select id="pref-ltcInCh">${Array.from({ length: 16 }, (_, i) => `<option value="${i + 1}" ${Number(prefs.ltcInCh) === i + 1 ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></label>
+      <label>When timecode arrives <select id="chase-mode">
+        <option value="lights" ${chaseMode() === 'lights' ? 'selected' : ''}>Lights follow it (audio plays elsewhere)</option>
+        <option value="audio" ${chaseMode() === 'audio' ? 'selected' : ''}>Play the audio cue too, locked to it</option>
+      </select></label>
+      <label>Keep going for <select id="pref-ltcFreewheel">${[0.25, 0.5, 1, 2, 4].map((s) => `<option value="${s}" ${Number(prefs.ltcFreewheel) === s ? 'selected' : ''}>${s} s</option>`).join('')}</select> after timecode drops out</label>
+      <span class="small">Status: <span id="ltcin-status" class="mono"></span></span>
+      <p class="muted small">Uses the frame rate above. Each audio cue covers the time from its "TC at file start" to its end, so give every song its own timecode range (for example song 1 at 01:00:00:00, song 2 at 02:00:00:00). Device and input are saved on this computer; the mode is saved with the show.</p>
+    </div>`;
+}
+
 // ---------------------------------------------------------------- frame UI loop (visual only)
 
 function uiLoop() {
@@ -1701,9 +1981,16 @@ function uiLoop() {
     $('#clock-remain').textContent = '';
     $('#clock-tc').textContent = '--:--:--:--';
   }
+  // Incoming timecode wins the TC display while it's arriving.
+  const chasing = prefs.ltcInEnabled && chase.tc && chaseTime() != null;
+  $('#clock-tc').classList.toggle('chasing', !!chasing);
+  if (chasing) {
+    $('#clock-tc').textContent = formatTc(chase.tc, S.show.settings.audio.ltcRate);
+    if (!shown && S.lightSource.type === 'chase') { $('#clock-pos').textContent = formatTime(S.lightSource.pos); }
+  }
   if (sel && sel.type === 'audio') {
     const run = S.runs.get(sel.id);
-    timeline.setPlayhead(run ? audio.position(run) : null);
+    timeline.setPlayhead(run ? audio.position(run) : S.lightSource.type === 'chase' && S.lightSource.cueId === sel.id ? S.lightSource.pos : null);
   }
   $('#pause-btn').textContent = runs.length && runs.every((r) => r.paused) ? 'Resume' : 'Pause';
   $('#tl-record').classList.toggle('armed', S.record);
@@ -2369,6 +2656,14 @@ function wireEvents() {
     else if (t.id === 'house-scene') mutate(() => { S.show.settings.house.sceneId = t.value; }, { render: false });
     else if (t.id === 'house-level') mutate(() => { S.show.settings.house.level = Number(t.value); }, { render: false });
     else if (t.id === 'house-fade') mutate(() => { S.show.settings.house.fade = Math.max(0, Number(t.value) || 0); }, { render: false });
+    else if (t.id === 'pref-midiIn') { prefs.midiIn = t.value; savePrefs(); attachMidiInputs(); }
+    else if (t.id === 'pref-ltcInDevice' || t.id === 'pref-ltcInCh' || t.id === 'pref-ltcFreewheel') {
+      prefs[t.id.slice(5)] = t.id === 'pref-ltcInDevice' ? t.value : Number(t.value); savePrefs();
+      if (t.id !== 'pref-ltcFreewheel') startChase();
+    }
+    else if (t.id === 'chase-mode') { mutate(() => { S.show.settings.chase = { ...(S.show.settings.chase || {}), mode: t.value }; }, { render: false }); if (S.lightSource.type === 'chase') S.lightSource = { type: 'static' }; }
+    else if (t.id === 'midi-msc') mutate(() => { midiMap().mscDevice = Math.max(0, Math.min(127, Number(t.value) || 0)); }, { render: false });
+    else if (t.id === 'midi-learn-action') { if (midi.learn) { midi.learn = t.value; } }
     else if (t.id && t.id.startsWith('pref-')) {
       const k = t.id.slice(5);
       if (k === 'goGuard') prefs.goGuardMs = t.checked ? Math.max(100, Number($('#pref-goGuardMs').value) || 400) : 0;
@@ -2377,6 +2672,7 @@ function wireEvents() {
       else prefs[k] = t.checked;
       savePrefs();
       if (k === 'showStage') applyShowStage();
+      if (k === 'ltcInEnabled') { if (t.checked) startChase(); else stopChase(); refreshChaseStatus(); }
       if (k === 'followPlayhead') timeline.follow = timeline.followPref = prefs.followPlayhead;
     }
     else if (t.id === 'def-stop') mutate(() => { S.show.settings.stopFade = Math.max(0, Number(t.value) || 0); }, { render: false });
@@ -2385,6 +2681,8 @@ function wireEvents() {
   sp.addEventListener('click', async (e) => {
     const t = e.target;
     if (t.id === 'out-connect') connectOutput();
+    if (t.id === 'midi-learn') { midi.learn = midi.learn ? null : $('#midi-learn-action').value; if (midi.learn) startMidi(); refreshMidiSection(); if (midi.learn) $('#midi-learn-action').value = midi.learn; }
+    if (t.dataset.midiDel) { const k = t.dataset.midiDel; mutate(() => { delete midiMap().map[k]; }, { render: false }); refreshMidiSection(); }
     if (t.id === 'bk-restore') onMenu('restore-backup');
     if (t.id === 'bk-reveal') window.msp.revealBackups();
     if (t.id === 'check-updates') checkForUpdates(true);
@@ -2434,6 +2732,12 @@ function renderStage() {
   $('#stage-floor').value = Math.round(st.floor * 100);
   $('#stage-haze').value = Math.round(st.haze * 100);
   $('#stage-labels').checked = st.showLabels !== false;
+  $('#stage-real').checked = st.realistic !== false;
+  $('#stage-wall').value = st.wall || DEFAULT_STAGE.wall;
+  $('#stage-floortone').value = st.floorTone || DEFAULT_STAGE.floorTone;
+  $('#stage-wall').disabled = !!st.backdrop;
+  $('#stage-backdrop-clear').classList.toggle('hidden', !st.backdrop);
+  $('#stage-backdrop').textContent = st.backdrop ? 'Change image…' : 'Backdrop image…';
   renderStageProps();
 }
 
@@ -2451,6 +2755,24 @@ function renderStageProps() {
       <label>Beam width <input data-sp="beam" type="range" min="20" max="250" value="${Math.round((s.beam || 1) * 100)}" /></label>
     </div>
     <p class="muted small">Movers aim with their Pan and Tilt channels on top of this.</p>`;
+}
+
+// Backdrop photos are stored in the show file, so shrink them to a sensible size first.
+function loadBackdrop(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const sc = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * sc); c.height = Math.round(img.naturalHeight * sc);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('bad image')); };
+    img.src = url;
+  });
 }
 
 function wireStage() {
@@ -2478,10 +2800,18 @@ function wireStage() {
     if (e.target.id === 'stage-bg') st.background = e.target.value;
     if (e.target.id === 'stage-floor') st.floor = e.target.value / 100;
     if (e.target.id === 'stage-haze') st.haze = e.target.value / 100;
+    if (e.target.id === 'stage-wall') st.wall = e.target.value;
+    if (e.target.id === 'stage-floortone') st.floorTone = e.target.value;
     markDirty();
   });
   tb.addEventListener('change', (e) => {
     if (e.target.id === 'stage-labels') { S.show.stage.showLabels = e.target.checked; markDirty(); }
+    if (e.target.id === 'stage-real') { S.show.stage.realistic = e.target.checked; markDirty(); }
+    if (e.target.id === 'stage-backdrop-file') {
+      const f = e.target.files && e.target.files[0]; e.target.value = '';
+      if (f) loadBackdrop(f).then((url) => { mutate(() => { S.show.stage.backdrop = url; S.show.stage.realistic = true; }, { render: false }); renderStage(); })
+        .catch(() => toast("That image couldn't be opened", 'error'));
+    }
     if (e.target.id === 'stage-snap') { stageView.snap = e.target.checked; localStorage.setItem('msp-stage-snap', e.target.checked ? '1' : '0'); }
     if (e.target.id === 'stage-guides') { stageView.guides = e.target.checked; localStorage.setItem('msp-stage-guides', e.target.checked ? '1' : '0'); }
   });
@@ -2509,6 +2839,8 @@ function wireStage() {
   $('#stage-align-row').addEventListener('click', () => lineUp('row'));
   $('#stage-align-col').addEventListener('click', () => lineUp('col'));
   $('#stage-distribute').addEventListener('click', () => lineUp('space'));
+  $('#stage-backdrop').addEventListener('click', () => $('#stage-backdrop-file').click());
+  $('#stage-backdrop-clear').addEventListener('click', () => { mutate(() => { S.show.stage.backdrop = ''; }, { render: false }); renderStage(); });
   $('#stage-arrange').addEventListener('click', () => {
     mutate(() => { for (const f of S.show.fixtures) delete f.stage; defaultPlacement(S.show.fixtures); }, { render: false });
   });
@@ -2718,6 +3050,9 @@ async function boot() {
   setInterval(() => { if (S.dirty) backupNow('timer'); }, 60 * 1000 * 0.25); // checks often, writes per the chosen interval
   if (prefs.checkUpdates !== false) setTimeout(() => checkForUpdates(false), 4000);
   setInterval(lightingTick, 1000 / 60);
+  startMidi();
+  startChase();
+  setInterval(() => { if ($('#tab-settings').classList.contains('active')) refreshChaseStatus(); }, 250);
   setInterval(async () => { if (S.show.settings.output.type !== 'none') { S.dmxStatus = await window.msp.dmxStatus(); updateOutStatus(); } }, 2000);
   requestAnimationFrame(uiLoop);
   setTimeout(() => { const sp = $('#splash'); sp.classList.add('hide'); setTimeout(() => sp.remove(), 600); }, prefs.splash ? 1400 : 0);
@@ -2731,4 +3066,10 @@ async function boot() {
 boot();
 
 // Debug/test hook (used by the automated end-to-end test).
-window.__msp = { S, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
+// Test hook: feed generated LTC (startSec..startSec+durSec) through the real reader, as if it came in on the input.
+function feedLtc(startSec, durSec) {
+  const rate = S.show.settings.audio.ltcRate;
+  if (!chase.reader) chase.reader = new LtcReader(onChaseFrame);
+  chase.reader.push(renderLtc({ startFrames: Math.round(startSec * rateInfo(rate).real), durationSec: durSec, sampleRate: 48000, rate }));
+}
+window.__msp = { S, StageView, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
