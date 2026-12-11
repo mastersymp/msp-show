@@ -119,7 +119,17 @@ export function importOfl(json, manufacturerName) {
   }
   if (!modes.length) throw new Error('This fixture has no modes StageQ can use (pixel-matrix modes are not supported yet)');
   const man = manufacturerName || d.manufacturer || (d.meta && d.meta.manufacturer) || 'Imported';
-  return { m: man, n: d.name || 'Fixture', k: `user/${slug(man)}/${slug(d.name)}`, cat: [...(d.categories || []), 'Imported'], modes, ...(table.rt.length ? { rt: table.rt } : {}) };
+  // pan / tilt range in degrees and beam angle, for the stage views
+  const deg = (v) => (typeof v === 'number' ? v : typeof v === 'string' && v.endsWith('deg') ? Number(v.slice(0, -3)) : NaN);
+  const range = {};
+  for (const ch of Object.values(avail)) {
+    for (const c of ch.capability ? [ch.capability] : ch.capabilities || []) {
+      if ((c.type === 'Pan' || c.type === 'Tilt') && !range[c.type]) { const r = Math.abs(deg(c.angleEnd) - deg(c.angleStart)); if (r >= 20) range[c.type] = Math.round(r); }
+    }
+  }
+  const lens = d.physical && d.physical.lens && d.physical.lens.degreesMinMax;
+  const motion = { ...(range.Pan || range.Tilt ? { pt: [range.Pan || 540, range.Tilt || 270] } : {}), ...(lens && lens[1] ? { ba: (lens[0] + lens[1]) / 2 } : {}) };
+  return { m: man, n: d.name || 'Fixture', k: `user/${slug(man)}/${slug(d.name)}`, cat: [...(d.categories || []), 'Imported'], modes, ...(table.rt.length ? { rt: table.rt } : {}), ...motion };
 }
 
 // ---------------------------------------------------------------- QLC+ (.qxf)
@@ -175,7 +185,13 @@ export function importQxf(xmlText, parser = typeof DOMParser !== 'undefined' ? n
     return { n: m.getAttribute('Name') || '', s: '', c: names, ...(Object.keys(ranges).length ? { r: ranges } : {}) };
   }).filter((m) => m.c.length);
   if (!modes.length) throw new Error('This file has no modes');
-  return { m: man, n: model, k: `user/${slug(man)}/${slug(model)}`, cat: [type || 'Other', 'Imported'], modes, ...(table.rt.length ? { rt: table.rt } : {}) };
+  const phys = kid(root, 'Physical');
+  const focus = phys && kid(phys, 'Focus');
+  const lens = phys && kid(phys, 'Lens');
+  const pm = focus ? Number(focus.getAttribute('PanMax')) : 0, tm = focus ? Number(focus.getAttribute('TiltMax')) : 0;
+  const lmin = lens ? Number(lens.getAttribute('DegreesMin')) : 0, lmax = lens ? Number(lens.getAttribute('DegreesMax')) : 0;
+  const motion = { ...(pm > 0 || tm > 0 ? { pt: [pm > 0 ? pm : 540, tm > 0 ? tm : 270] } : {}), ...(lmax > 0 ? { ba: ((lmin || lmax) + lmax) / 2 } : {}) };
+  return { m: man, n: model, k: `user/${slug(man)}/${slug(model)}`, cat: [type || 'Other', 'Imported'], modes, ...(table.rt.length ? { rt: table.rt } : {}), ...motion };
 }
 
 // Pick the right importer from the file name / contents.

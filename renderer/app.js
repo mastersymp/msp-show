@@ -10,6 +10,8 @@ import { LTC_RATES, parseTimecode, tcAtPosition, formatTc, LtcReader, tcToSecond
 import { parseMidi, midiKey, describeMidiKey, mscForUs } from './midi.js';
 import { importFixtureFile } from './fixture-import.js';
 import { StageView, SHAPES, DEFAULT_STAGE, defaultPlacement, STAGE_GRID } from './stage.js';
+import { Stage3D } from './stage3d.js';
+import { isMover, panTiltChannels, panTiltValues, readPanTilt, aimAt, panTiltDegrees, panRange, tiltRange, stageSize, mountOf, depthOf } from './aim.js';
 import { ACTIONS, WORKS_WHILE_TYPING, mergeKeymap, defaultKeymap, comboFromEvent, findAction, formatCombo } from './keymap.js';
 import { HELP_SECTIONS } from './help.js';
 
@@ -100,6 +102,7 @@ let miniStage;
 let liveStage;
 let fxStage;
 let stageSelected = null;
+let stageDual, miniDual, liveDual, fxDual; // 2D / 3D pairs
 
 // ---------------------------------------------------------------- helpers
 
@@ -525,6 +528,8 @@ function computeShowLook() {
   }
   // Live buttons on top, in the order they were fired (latest wins).
   applyLiveLayers(out, ctx);
+  // Movers aimed by hand on the Live page's stage view win over everything above.
+  applyLivePositions(out);
   // Scenes & FX: the stage view there always previews what's being edited;
   // the rig only gets it when "Send to rig" is ticked.
   S.previewFrame = null;
@@ -610,6 +615,73 @@ function releaseLive(id) {
 
 function releaseAllLive() {
   for (const id of [...S.layers.keys()]) releaseLive(id);
+  releaseLivePositions();
+}
+
+// ---------------------------------------------------------------- mover positions set by hand on the Live page
+
+function applyLivePositions(out) {
+  if (!S.livePos || !S.livePos.size) return out;
+  for (const [id, pt] of S.livePos) {
+    const fx = S.show.fixtures.find((f) => f.id === id);
+    if (!fx) { S.livePos.delete(id); continue; }
+    for (const [i, v] of Object.entries(panTiltValues(fx, pt.pan, pt.tilt))) {
+      const a = fx.address - 1 + Number(i);
+      if (a >= 0 && a < 512) out[a] = v;
+    }
+  }
+  return out;
+}
+
+function releaseLivePositions(id) {
+  if (!S.livePos || !S.livePos.size) return;
+  if (id) S.livePos.delete(id); else S.livePos.clear();
+  markLiveDirty();
+}
+
+function aimLive(fx, target, phase) {
+  if (phase === 'end' || !target) return;
+  S.livePos = S.livePos || new Map();
+  const cur = S.livePos.get(fx.id) || readPanTilt(fx, S.lastFrame || new Uint8Array(512));
+  const pt = aimAt(fx, target, S.show.stage, cur);
+  if (phase === 'start' && !S.livePos.has(fx.id)) markLiveDirty();
+  S.livePos.set(fx.id, { pan: pt.pan, tilt: pt.tilt });
+}
+
+// ---------------------------------------------------------------- mover positions in a scene
+
+// Pan / tilt (0..1) stored in a scene for a fixture, or null where it isn't set.
+function scenePanTilt(sc, fx) {
+  const v = (sc && sc.values && sc.values[fx.id]) || {};
+  const c = panTiltChannels(fx);
+  const get = (a, f) => (v[a] === undefined ? null : f >= 0 && v[f] !== undefined ? (v[a] * 256 + v[f]) / 65535 : v[a] / 255);
+  return { pan: c.pan >= 0 ? get(c.pan, c.panFine) : null, tilt: c.tilt >= 0 ? get(c.tilt, c.tiltFine) : null };
+}
+
+function setScenePanTilt(sc, fx, pan, tilt) {
+  sc.values = sc.values || {};
+  const v = (sc.values[fx.id] = sc.values[fx.id] || {});
+  Object.assign(v, panTiltValues(fx, pan, tilt));
+}
+
+const sceneMovers = (fx) => (S.selectedFixtures.has(fx.id) ? S.show.fixtures.filter((f) => S.selectedFixtures.has(f.id) && isMover(f)) : [fx]);
+
+let aimUndoPushed = false;
+function aimScene(fx, target, phase) {
+  const sc = S.looksMode === 'scenes' && S.show.scenes.find((x) => x.id === S.selectedSceneId);
+  if (!sc) { if (phase === 'start') toast('Select a scene to aim movers in it'); return; }
+  if (phase === 'end') { aimUndoPushed = false; renderSceneEditor(); return; }
+  if (!target) return;
+  if (!aimUndoPushed) { S.undo.push(snapshot()); S.redo = []; aimUndoPushed = true; }
+  // every selected mover points at the same spot
+  for (const t of sceneMovers(fx)) {
+    const cur = scenePanTilt(sc, t);
+    const live = readPanTilt(t, S.previewFrame || S.lastFrame || new Uint8Array(512));
+    const pt = aimAt(t, target, S.show.stage, { pan: cur.pan ?? live.pan ?? 0.5, tilt: cur.tilt ?? live.tilt ?? 0.5 });
+    setScenePanTilt(sc, t, pt.pan, pt.tilt);
+  }
+  S.sceneCache.clear(); markDirty();
+  refreshFaderLabels(sc);
 }
 
 const isLiveOn = (id) => { const L = S.layers.get(id); return !!L && L.releasedAt == null; };
@@ -1204,6 +1276,7 @@ function fixtureCard(fx, sc) {
       ${hasRgb ? `<input type="color" class="fx-color" value="${hex}" title="Set colour" />` : ''}
     </div>
     <div class="faders">
+      ${isMover(fx) ? positionPad(fx, sc) : ''}
       ${chs.map((n, i) => {
         const inc = vals[i] !== undefined;
         const rg = channelRanges(fx, i);
@@ -1220,6 +1293,33 @@ function fixtureCard(fx, sc) {
       }).join('')}
     </div>
   </div>`;
+}
+
+// Pan / tilt pad for moving heads: drag the dot (pan across, tilt up / down).
+function positionPad(fx, sc) {
+  const pt = scenePanTilt(sc, fx);
+  const set = pt.pan !== null || pt.tilt !== null;
+  const d = panTiltDegrees(fx, { pan: pt.pan ?? 0.5, tilt: pt.tilt ?? 0.5 });
+  return `<div class="pos-pad-wrap ${set ? 'inc' : ''}">
+    <div class="pos-pad" data-fx="${fx.id}" title="Drag to set Pan (across) and Tilt (up / down). Double-click to centre.">
+      <span class="pos-cross"></span>
+      <span class="pos-dot" style="left:${((pt.pan ?? 0.5) * 100).toFixed(2)}%;top:${((1 - (pt.tilt ?? 0.5)) * 100).toFixed(2)}%"></span>
+    </div>
+    <span class="pos-read">${set ? `P ${d.pan}° T ${d.tilt}°` : 'Position'}</span>
+  </div>`;
+}
+
+function refreshPositionPads(sc) {
+  for (const pad of $$('#fixture-cards .pos-pad')) {
+    const fx = S.show.fixtures.find((f) => f.id === pad.dataset.fx); if (!fx) continue;
+    const pt = scenePanTilt(sc, fx);
+    const set = pt.pan !== null || pt.tilt !== null;
+    const dot = $('.pos-dot', pad);
+    dot.style.left = `${((pt.pan ?? 0.5) * 100).toFixed(2)}%`; dot.style.top = `${((1 - (pt.tilt ?? 0.5)) * 100).toFixed(2)}%`;
+    pad.parentElement.classList.toggle('inc', set);
+    const d = panTiltDegrees(fx, { pan: pt.pan ?? 0.5, tilt: pt.tilt ?? 0.5 });
+    $('.pos-read', pad.parentElement).textContent = set ? `P ${d.pan}° T ${d.tilt}°` : 'Position';
+  }
 }
 
 // Set channel `ci` (by name match) on the fixture and, if it's selected, all selected fixtures.
@@ -1329,7 +1429,11 @@ function renderLiveSide() {
   el.innerHTML = `
     <h3>On stage now</h3>
     <div class="active-list">${active.map((x) => `<div><span class="swatch" style="background:${buttonColor(x)}"></span>${esc(buttonLabel(x))} <button class="link" data-act="rel" data-id="${x.id}">release</button></div>`).join('') || '<span class="muted">Nothing live. The song timeline or last cue is in control.</span>'}</div>
+    ${S.livePos && S.livePos.size ? `<h3>Movers aimed by hand</h3>
+    <div class="active-list">${[...S.livePos.keys()].map((id) => S.show.fixtures.find((f) => f.id === id)).filter(Boolean).map((f) => `<div>${esc(f.name)} <button class="link" data-act="rel-pos" data-id="${f.id}">release</button></div>`).join('')}
+      <div><button class="link" data-act="rel-pos-all">release all positions</button></div></div>` : ''}
     <h3>How it works</h3>
+    <p class="muted small">Drag a moving head (or its target ring) on the stage view to aim it by hand. It holds that position over everything until you release it or press <b>Release all</b>.</p>
     <p class="muted small">Live buttons sit on top of whatever the cue list or song timeline is doing. The last button you fire wins where two use the same channels. Release a button to hand those channels back.</p>
     <p class="muted small">Tick <b>Edit buttons</b> to add, change, colour, reorder (drag) and set keys or a foot pedal for buttons. <b>TAP</b> (or T) sets the tempo for chases and effects that follow tap tempo. <b>Release all</b> (X) clears every live button.</p>`;
 }
@@ -1418,6 +1522,8 @@ function wireLive() {
   side.addEventListener('click', (e) => {
     const act = e.target.dataset.act; if (!act) return;
     if (act === 'rel') { releaseLive(e.target.dataset.id); return; }
+    if (act === 'rel-pos') { releaseLivePositions(e.target.dataset.id); return; }
+    if (act === 'rel-pos-all') { releaseLivePositions(); return; }
     const b = buttonById(S.selectedButtonId); if (!b) return;
     if (act === 'set-key') { liveCapture = b.id; renderLiveSide(); }
     if (act === 'clear-key') { mutate(() => { b.key = ''; }, { render: false }); renderLive(); }
@@ -1544,8 +1650,11 @@ async function loadFixtureLib() {
   fixtureLib = [...userFixtures(), ...mod.default.fixtures];
   // Fixtures patched before the library had value ranges: fill them in.
   for (const fx of S.show.fixtures) {
-    if (fx.profile !== 'library' || fx.ranges || !fx.model) continue;
+    if (fx.profile !== 'library' || !fx.model) continue;
     const f = fixtureLib.find((x) => x.k === fx.model.key);
+    if (f && f.pt && !fx.pt) fx.pt = [...f.pt];
+    if (f && f.ba && !fx.beamDeg) fx.beamDeg = f.ba;
+    if (fx.ranges) continue;
     const m = f && f.modes.find((x) => (x.s || x.n) === fx.model.mode && x.c.length === (fx.channels || []).length);
     if (m && m.r && f.rt) fx.ranges = libRanges(f, m);
   }
@@ -2083,10 +2192,13 @@ function uiLoop() {
   updateLiveUi();
   const stg = S.show.stage || DEFAULT_STAGE;
   if (S.show.fixtures.some((f) => !f.stage)) { if (S.show.fixtures.some((f) => f.stage)) defaultPlacementAppend(); else defaultPlacement(S.show.fixtures); }
-  if ($('#tab-stage').classList.contains('active')) stageView.draw(S.show.fixtures, S.lastFrame, stg);
-  else if ($('#tab-show').classList.contains('active') && prefs.showStage !== false) miniStage.draw(S.show.fixtures, S.lastFrame, stg);
-  else if ($('#tab-live').classList.contains('active')) liveStage.draw(S.show.fixtures, S.lastFrame, stg);
-  else if ($('#tab-scenes').classList.contains('active')) fxStage.draw(S.show.fixtures, S.previewFrame || S.lastFrame, stg);
+  if ($('#tab-stage').classList.contains('active')) stageDual.draw(S.show.fixtures, S.lastFrame, stg);
+  else if ($('#tab-show').classList.contains('active') && prefs.showStage !== false) miniDual.draw(S.show.fixtures, S.lastFrame, stg);
+  else if ($('#tab-live').classList.contains('active')) liveDual.draw(S.show.fixtures, S.lastFrame, stg);
+  else if ($('#tab-scenes').classList.contains('active')) {
+    fxDual.v2.selected = S.looksMode === 'scenes' ? S.selectedFixtures : new Set();
+    fxDual.draw(S.show.fixtures, S.previewFrame || S.lastFrame, stg);
+  }
   requestAnimationFrame(uiLoop);
 }
 
@@ -2566,6 +2678,33 @@ function wireEvents() {
 
   const ed = $('#scene-editor');
   let faderUndoPushed = false;
+  let padDrag = null;
+  const padSet = (e) => {
+    const sc = S.show.scenes.find((x) => x.id === S.selectedSceneId); if (!sc || !padDrag) return;
+    const r = padDrag.pad.getBoundingClientRect();
+    const pan = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    const tilt = Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / r.height));
+    for (const t of sceneMovers(padDrag.fx)) setScenePanTilt(sc, t, pan, tilt);
+    S.sceneCache.clear(); markDirty(); refreshFaderLabels(sc);
+  };
+  ed.addEventListener('pointerdown', (e) => {
+    const pad = e.target.closest('.pos-pad'); if (!pad || S.looksMode !== 'scenes') return;
+    const fx = S.show.fixtures.find((f) => f.id === pad.dataset.fx); if (!fx) return;
+    e.preventDefault();
+    S.undo.push(snapshot()); S.redo = [];
+    padDrag = { pad, fx };
+    try { pad.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+    padSet(e);
+  });
+  ed.addEventListener('pointermove', (e) => { if (padDrag) padSet(e); });
+  ed.addEventListener('pointerup', () => { if (padDrag) { padDrag = null; renderSceneEditor(); } });
+  ed.addEventListener('dblclick', (e) => {
+    const pad = e.target.closest('.pos-pad'); if (!pad) return;
+    const sc = S.show.scenes.find((x) => x.id === S.selectedSceneId); const fx = S.show.fixtures.find((f) => f.id === pad.dataset.fx);
+    if (!sc || !fx) return;
+    mutate(() => { for (const t of sceneMovers(fx)) setScenePanTilt(sc, t, 0.5, 0.5); }, { render: false });
+    renderSceneEditor();
+  });
   ed.addEventListener('input', (e) => {
     if (S.looksMode !== 'scenes') { onChaseEffectInput(e); return; }
     const sc = S.show.scenes.find((s) => s.id === S.selectedSceneId); if (!sc) return;
@@ -2689,6 +2828,8 @@ function wireEvents() {
               model: { manufacturer: pick.f.m, name: pick.f.n, mode: pick.m.s || pick.m.n, key: pick.f.k } };
             if (pick.m.d) fx.defaults = { ...pick.m.d };
             if (pick.m.r && pick.f.rt) fx.ranges = libRanges(pick.f, pick.m);
+            if (pick.f.pt) fx.pt = [...pick.f.pt];
+            if (pick.f.ba) fx.beamDeg = pick.f.ba;
             S.show.fixtures.push(fx);
             addr += pick.m.c.length;
           }
@@ -2808,11 +2949,12 @@ function defaultPlacementAppend() {
   if (!placed.length) { defaultPlacement(S.show.fixtures); return; }
   const fresh = S.show.fixtures.filter((f) => !f.stage);
   fresh.forEach((f, i) => {
-    f.stage = { x: Math.min(0.97, 0.06 + ((i + 1) / (fresh.length + 1)) * 0.88), y: 0.3, shape: f.profile === 'mover' ? 'mover' : f.profile === 'dimmer' ? 'blinder' : 'par', angle: 0, beam: 1 };
+    f.stage = { x: Math.min(0.97, 0.06 + ((i + 1) / (fresh.length + 1)) * 0.88), y: 0.3, shape: f.profile === 'mover' || isMover(f) ? 'mover' : f.profile === 'dimmer' ? 'blinder' : 'par', angle: 0, beam: 1 };
   });
 }
 
 function refreshFaderLabels(sc) {
+  refreshPositionPads(sc);
   for (const card of $$('#fixture-cards .fx-card')) {
     const vals = (sc.values && sc.values[card.dataset.fx]) || {};
     $$('.fader', card).forEach((f, i) => {
@@ -2849,17 +2991,45 @@ function renderStage() {
 function renderStageProps() {
   const el = $('#stage-props');
   const fx = S.show.fixtures.find((f) => f.id === stageSelected);
-  if (!fx) { el.innerHTML = '<div class="muted">Click a fixture to set its type, aim and beam width.</div>'; return; }
+  const st = S.show.stage;
+  const size = stageSize(st);
+  if (!fx) {
+    el.innerHTML = `<div class="muted">Click a fixture to set its type, aim and beam width.</div>
+      <h3>Stage size</h3>
+      <div class="grid col">
+        <label>Width <span><input data-ss="w" type="number" min="2" max="60" step="0.5" value="${size.w}" class="num" /> m</span></label>
+        <label>Depth <span><input data-ss="d" type="number" min="2" max="40" step="0.5" value="${size.d}" class="num" /> m</span></label>
+        <label>Height <span><input data-ss="h" type="number" min="2" max="25" step="0.5" value="${size.h}" class="num" /> m</span></label>
+      </div>
+      <p class="muted small">Used by the 3D view and for where moving heads land. In 3D, drag a fixture to move it across the stage (that sets how far downstage it hangs).</p>`;
+    return;
+  }
   const s = fx.stage;
+  const mover = isMover(fx);
+  const mount = s.mount || '';
   el.innerHTML = `
     <h3 style="margin-top:0">${esc(fx.name)}</h3>
-    <div class="muted small">DMX ${fx.address}, ${esc(PROFILES[fx.profile]?.name || fx.profile)}</div>
+    <div class="muted small">DMX ${fx.address}, ${esc(PROFILES[fx.profile]?.name || fx.profile)}${fx.model ? ` · ${esc(fx.model.name)}` : ''}</div>
     <div class="grid col">
       <label>Drawn as <select data-sp="shape">${Object.entries(SHAPES).map(([k, n]) => `<option value="${k}" ${s.shape === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-      <label>Aim <input data-sp="angle" type="range" min="-70" max="70" value="${s.angle || 0}" /> <span>${s.angle || 0}°</span></label>
+      <label>Mounted <select data-sp="mount">
+        <option value="" ${!mount ? 'selected' : ''}>Automatic (${mountOf(s, S.show.stage) === 'hang' ? 'hung' : 'on the floor'})</option>
+        <option value="hang" ${mount === 'hang' ? 'selected' : ''}>Hung from the truss</option>
+        <option value="floor" ${mount === 'floor' ? 'selected' : ''}>On the floor</option></select></label>
+      <label title="How far it is from the back wall (left) to the front edge of the stage (right)">Downstage <input data-sp="z" type="range" min="0" max="100" value="${Math.round(depthOf(s, S.show.stage) * 100)}" /> <span>${Math.round(depthOf(s, S.show.stage) * size.d * 10) / 10} m</span></label>
+      ${mover ? `
+      <label title="Which way the beam goes with Pan at its centre value">Pan centre faces <select data-sp="rot">
+        ${[[0, 'The audience'], [180, 'The back wall'], [-90, 'Stage left (audience view)'], [90, 'Stage right (audience view)']].map(([v, n]) => `<option value="${v}" ${Number(s.rot || 0) === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label>Pan range <span><input data-sp="panRange" type="number" min="90" max="720" step="1" value="${panRange(fx)}" class="num" />°</span></label>
+      <label>Tilt range <span><input data-sp="tiltRange" type="number" min="45" max="360" step="1" value="${tiltRange(fx)}" class="num" />°</span></label>
+      <label><input type="checkbox" data-sp="invPan" ${s.invPan ? 'checked' : ''} /> Invert pan</label>
+      <label><input type="checkbox" data-sp="invTilt" ${s.invTilt ? 'checked' : ''} /> Invert tilt</label>`
+      : `
+      <label>Lean left / right <input data-sp="angle" type="range" min="-70" max="70" value="${s.angle || 0}" /> <span>${s.angle || 0}°</span></label>
+      <label>Tilt toward audience <input data-sp="pitch" type="range" min="-60" max="80" value="${s.pitch || 0}" /> <span>${s.pitch || 0}°</span></label>`}
       <label>Beam width <input data-sp="beam" type="range" min="20" max="250" value="${Math.round((s.beam || 1) * 100)}" /></label>
     </div>
-    <p class="muted small">Movers aim with their Pan and Tilt channels on top of this.</p>`;
+    <p class="muted small">${mover ? 'Moving heads aim with their Pan and Tilt channels. If one moves the wrong way on the real rig, tick Invert or change which way it faces. Aim them by dragging them (or their target ring) in the Scenes & FX preview or on the Live page.' : 'Fixed fixtures point straight down (or up, on the floor) until you lean or tilt them.'}</p>`;
 }
 
 // Backdrop photos are stored in the show file, so shrink them to a sensible size first.
@@ -2880,6 +3050,76 @@ function loadBackdrop(file) {
   });
 }
 
+// A stage view that can switch between the 2D front view and the 3D view (per view, remembered on this computer).
+function makeStageDual(v2, key, opts3d) {
+  const canvas = v2.canvas;
+  const wrap = document.createElement('div');
+  wrap.className = 'stage-wrap';
+  wrap.id = `${canvas.id}-wrap`;
+  canvas.parentNode.insertBefore(wrap, canvas);
+  wrap.appendChild(canvas);
+  const c3 = document.createElement('canvas');
+  c3.className = 'stage3d hidden';
+  c3.id = `${canvas.id}-3d`;
+  c3.title = 'Drag empty space to orbit, right-drag or Shift-drag to pan, scroll to zoom, double-click to reset';
+  wrap.appendChild(c3);
+  const bar = document.createElement('div');
+  bar.className = 'view-toggle';
+  bar.innerHTML = '<button data-m="2d" title="Front view (2D)">2D</button><button data-m="3d" title="3D view: orbit around the stage">3D</button><button data-m="reset" class="hidden" title="Back to the audience view (or double-click empty space)">↺</button>';
+  wrap.appendChild(bar);
+  let v3 = null;
+  const dual = {
+    v2, key, wrap,
+    get v3() { return v3; },
+    mode: localStorage.getItem(`msp-stage-mode-${key}`) === '3d' ? '3d' : '2d',
+    view() { return this.mode === '3d' && v3 && !v3.failed ? v3 : v2; },
+    set(mode) {
+      this.mode = mode;
+      localStorage.setItem(`msp-stage-mode-${key}`, mode);
+      if (mode === '3d' && !v3) v3 = new Stage3D(c3, { ...opts3d, key });
+      if (v3) { v3.selected = v2.selected; v3.selectedId = v2.selectedId; }
+      else v2.selected = v2.selected || new Set();
+      canvas.classList.toggle('hidden', mode === '3d');
+      c3.classList.toggle('hidden', mode !== '3d');
+      $$('button', bar).forEach((b) => b.classList.toggle('on', b.dataset.m === mode));
+      $('button[data-m="reset"]', bar).classList.toggle('hidden', mode !== '3d');
+      if (v3 && v3.readoutEl && mode !== '3d') v3.readoutEl.style.display = 'none';
+    },
+    draw(fixtures, frame, stage) {
+      if (this.mode === '3d' && v3) { v3.selectedId = key === 'stage' ? stageSelected : v3.selectedId; if (key !== 'stage') v3.selected = v2.selected; }
+      this.view().draw(fixtures, frame, stage);
+      if (this.mode === '3d' && v3 && v3.failed) { this.set('2d'); toast("The 3D view isn't available on this computer's graphics", 'error'); }
+    },
+  };
+  bar.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-m]'); if (!b) return;
+    if (b.dataset.m === 'reset') { v3 && v3.resetView(); return; }
+    dual.set(b.dataset.m);
+  });
+  dual.set(dual.mode);
+  return dual;
+}
+
+// Time of day in the header (12 / 24-hour remembered on this computer; default follows the system).
+function startWallClock() {
+  const el = $('#wallclock'); if (!el) return;
+  const tick = () => {
+    const now = new Date();
+    const pref = localStorage.getItem('msp-clock-24');
+    const opts = { hour: '2-digit', minute: '2-digit', second: '2-digit' };
+    if (pref) opts.hour12 = pref === '12';
+    $('#wall-time').textContent = now.toLocaleTimeString([], opts);
+    $('#wall-date').textContent = now.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+  };
+  el.addEventListener('click', () => {
+    const is12 = new Intl.DateTimeFormat([], { hour: 'numeric', hour12: localStorage.getItem('msp-clock-24') ? localStorage.getItem('msp-clock-24') === '12' : undefined }).resolvedOptions().hour12;
+    localStorage.setItem('msp-clock-24', is12 ? '24' : '12');
+    tick();
+  });
+  tick();
+  setInterval(tick, 250);
+}
+
 function wireStage() {
   stageView = new StageView($('#stage-canvas'), {
     editable: true,
@@ -2891,8 +3131,18 @@ function wireStage() {
     },
   });
   miniStage = new StageView($('#mini-stage'));
-  liveStage = new StageView($('#live-stage'));
-  fxStage = new StageView($('#fx-stage'));
+  liveStage = new StageView($('#live-stage'), { onAim: aimLive });
+  fxStage = new StageView($('#fx-stage'), { onAim: aimScene });
+  const onMove3d = (moves) => {
+    const ends = moves.map(({ fx }) => ({ ...fx.stage }));
+    for (const { fx, start } of moves) fx.stage = start;
+    mutate(() => { moves.forEach(({ fx }, i) => { fx.stage = ends[i]; }); }, { render: false });
+    renderStageProps();
+  };
+  stageDual = makeStageDual(stageView, 'stage', { editable: true, onSelect: (id) => { stageSelected = id; stageView.select(id ? [id] : [], id); renderStageProps(); }, onMove: onMove3d });
+  miniDual = makeStageDual(miniStage, 'mini', {});
+  liveDual = makeStageDual(liveStage, 'live', { onAim: aimLive });
+  fxDual = makeStageDual(fxStage, 'fx', { onAim: aimScene });
   $('#fx-stage').addEventListener('dblclick', () => $('#tabs button[data-tab="stage"]').click());
   $('#live-stage').addEventListener('dblclick', () => $('#tabs button[data-tab="stage"]').click());
   const setLiveBig = (big) => { $('#live-right').classList.toggle('big', big); $('#live-stage-size').textContent = big ? 'Smaller' : 'Bigger'; localStorage.setItem('msp-live-stage-big', big ? '1' : '0'); };
@@ -2950,13 +3200,32 @@ function wireStage() {
     mutate(() => { for (const f of S.show.fixtures) delete f.stage; defaultPlacement(S.show.fixtures); }, { render: false });
   });
   $('#stage-props').addEventListener('input', (e) => {
+    const ss = e.target.dataset.ss;
+    if (ss) {
+      const v = Number(e.target.value);
+      if (Number.isFinite(v) && v >= 1) { S.show.stage.size = { ...stageSize(S.show.stage), [ss]: v }; markDirty(); }
+      return;
+    }
     const fx = S.show.fixtures.find((f) => f.id === stageSelected);
     const k = e.target.dataset.sp;
     if (!fx || !k) return;
-    if (k === 'angle') { fx.stage.angle = Number(e.target.value); e.target.nextElementSibling.textContent = `${e.target.value}°`; }
+    const label = (t) => { if (e.target.nextElementSibling) e.target.nextElementSibling.textContent = t; };
+    if (k === 'angle' || k === 'pitch') { fx.stage[k] = Number(e.target.value); label(`${e.target.value}°`); }
     if (k === 'beam') fx.stage.beam = Number(e.target.value) / 100;
     if (k === 'shape') fx.stage.shape = e.target.value;
+    if (k === 'z') { fx.stage.z = Number(e.target.value) / 100; label(`${Math.round(fx.stage.z * stageSize(S.show.stage).d * 10) / 10} m`); }
+    if (k === 'panRange' || k === 'tiltRange') { const v = Number(e.target.value); if (v >= 20) fx.stage[k] = v; }
     markDirty();
+  });
+  $('#stage-props').addEventListener('change', (e) => {
+    const fx = S.show.fixtures.find((f) => f.id === stageSelected);
+    const k = e.target.dataset.sp;
+    if (!fx || !k) return;
+    if (k === 'mount') { if (e.target.value) fx.stage.mount = e.target.value; else delete fx.stage.mount; }
+    else if (k === 'rot') fx.stage.rot = Number(e.target.value);
+    else if (k === 'invPan' || k === 'invTilt') fx.stage[k] = e.target.checked;
+    else return;
+    markDirty(); renderStageProps();
   });
 }
 
@@ -3133,6 +3402,7 @@ async function boot() {
   audio = new AudioEngine();
   wireEvents();
   wireStage();
+  startWallClock();
   wireLive();
   let restored = false;
   try {
@@ -3177,4 +3447,4 @@ function feedLtc(startSec, durSec) {
   if (!chase.reader) chase.reader = new LtcReader(onChaseFrame);
   chase.reader.push(renderLtc({ startFrames: Math.round(startSec * rateInfo(rate).real), durationSec: durSec, sampleRate: 48000, rate }));
 }
-window.__msp = { S, importFixtureText, renderPatch, StageView, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
+window.__msp = { S, importFixtureText, renderPatch, StageView, get stageDual() { return stageDual; }, get fxDual() { return fxDual; }, get liveDual() { return liveDual; }, aimScene, aimLive, scenePanTilt, renderStageProps, renderSceneEditor, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
