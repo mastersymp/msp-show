@@ -137,7 +137,7 @@ export class Timeline {
       this.viewStart = Math.max(0, Math.min(this.duration - this.viewDur, this.viewStart + d));
       this.follow = false;
       clearTimeout(this._followTimer);
-      this._followTimer = setTimeout(() => { this.follow = true; }, 3000);
+      this._followTimer = setTimeout(() => { this.follow = this.followPref !== false; }, 3000);
       this.draw();
     }
   }

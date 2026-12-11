@@ -1,0 +1,85 @@
+// In-app "How to Use" guide. Plain HTML sections; the app adds a contents list.
+export const HELP_SECTIONS = [
+  {
+    id: 'quick', title: 'Quick start',
+    html: `
+      <p>MSP StageQ plays your songs like a cue list and runs your lights from each song's playhead, so the lighting always matches where the song is. Five steps get you from nothing to a running show:</p>
+      <ol>
+        <li><b>Patch your lights.</b> In <b>Patch</b>, choose a fixture type, how many, and the start address. Then click <b>Add</b>.</li>
+        <li><b>Make some looks.</b> In <b>Scenes</b>, click <b>+ New</b>, tick some fixtures, and pick a colour or move the faders. Turn on <b>Live on stage</b> to see the look on the rig while you build it.</li>
+        <li><b>Add songs.</b> In <b>Show</b>, click <b>+ Audio</b>, or drag audio files onto the cue list.</li>
+        <li><b>Light each song.</b> Select a song, pick a look under <b>Look</b> above the waveform, and double-click the waveform where it should change. Or press <b>GO</b>, arm <b>● Rec</b>, and tap 1-9 in time with the music.</li>
+        <li><b>Connect your DMX.</b> In <b>Settings → DMX output</b>, choose your interface and click <b>Connect</b>. The dot in the top-right turns green.</li>
+      </ol>
+      <p>Then press <b>Space</b> to GO. Press <b>Esc</b> at any time to stop everything.</p>`,
+  },
+  {
+    id: 'cues', title: 'Running the show',
+    html: `
+      <p>The cue with the <b>▶</b> marker is on standby. <b>GO</b> (Space) fires it and moves standby to the next cue. Click any cue, or use ↑ ↓, to change what's on standby. Double-click a cue to fire it straight away without moving standby.</p>
+      <ul>
+        <li><b>Audio cue</b> plays a song with its own volume, fade-in, start/end trim, lighting timeline and timecode.</li>
+        <li><b>Light cue</b> fades the stage to a look over a set time. It takes over from any song timeline that is running.</li>
+        <li><b>Stop cue</b> fades out all audio. The lights hold.</li>
+      </ul>
+      <p><b>Then</b> controls what happens next. <i>Auto-continue</i> fires the next cue at the same time, for example a song together with a light cue. <i>Auto-follow</i> fires the next cue when this one finishes, so songs can run back to back.</p>
+      <p><b>Pause</b> (P) holds all audio and the lights freeze with it. <b>Stop all</b> (.) fades out the audio. <b>Panic</b> (Esc) stops all audio in 0.3 s. <b>Blackout</b> (B) and the <b>GM</b> (grand master) fader only affect intensity and colour channels, so moving heads don't swing home.</p>
+      <p>Click anywhere on a playing song's waveform to jump there. The lights snap to the right look for that moment.</p>`,
+  },
+  {
+    id: 'timeline', title: 'Lighting timeline',
+    html: `
+      <p>Each song has its own lighting timeline under the cue list. Coloured markers are looks, and the shaded ramp after each one is its fade time.</p>
+      <ul>
+        <li><b>Add a look:</b> double-click the waveform, press <b>M</b> at the playhead or cursor, or use <b>Add at playhead</b>.</li>
+        <li><b>Record live:</b> arm <b>● Rec</b> (R) while the song plays and press <b>1-9</b> to drop scenes 1-9 at the playhead.</li>
+        <li><b>Move a marker:</b> drag it, or select it and press ← → to nudge by 0.1 s (hold ⇧ for 1 s). You can also type an exact time in the list below.</li>
+        <li><b>Delete:</b> right-click a marker, or select it and press ⌫.</li>
+        <li><b>Zoom:</b> ⌘-scroll (Ctrl-scroll on Windows) or the − + buttons. Plain scroll moves along the song.</li>
+        <li><b>Programming without playing:</b> click to set the yellow cursor, then tick <b>Live preview</b> to see the look at that point on stage. <b>▶ From cursor</b> plays from there.</li>
+      </ul>
+      <p>A look only changes the channels it contains. Anything it doesn't touch keeps its previous level, so you can layer a "movers only" look over a colour wash.</p>`,
+  },
+  {
+    id: 'looks', title: 'Looks and fixtures',
+    html: `
+      <p><b>Patch</b> lists your fixtures and their DMX addresses on universe 1. The built-in types cover dimmers, RGB/RGBW pars and LED bars, RGBWA+UV, and a basic 8-channel moving head. For anything else, use <b>Custom</b> and list its channels in order, for example <code>Dimmer, Red, Green, Blue, Strobe</code>. Channel names matter: StageQ recognises Dimmer, Red, Green, Blue, White, Amber, UV, Strobe, Pan and Tilt.</p>
+      <p>In <b>Scenes</b>, tick several fixtures and moving one fader moves the same channel on all of them. The colour dots and the Intensity slider also apply to every ticked fixture. Faders you touch become part of the look. Click a value to take that channel out of the look again.</p>`,
+  },
+  {
+    id: 'stage', title: 'Virtual stage',
+    html: `
+      <p><b>Stage</b> draws every fixture with the colour, intensity, strobe and pan/tilt it's receiving right now. That's the real DMX output, so you can program a whole show on a laptop with no rig. A small version sits under the cue inspector on the Show tab.</p>
+      <p>Drag fixtures to where they hang (hold ⇧ to snap). Click one to choose how it's drawn and to set its aim and beam width. You can also adjust the background, floor height and haze.</p>`,
+  },
+  {
+    id: 'dmx', title: 'DMX setup',
+    html: `
+      <p><b>USB (DMXking ultraDMX Micro / ultraDMX Pro, Enttec DMX USB Pro):</b> plug it in, then go to <b>Settings → DMX output</b>, choose <i>USB</i>, and pick the port marked ★. On a Mac it's called <code>cu.usbserial-…</code>. Windows needs the FTDI VCP driver from DMXking or Enttec.</p>
+      <p><b>Network (DMXking eDMX nodes, consoles, visualisers):</b> choose <i>Art-Net</i> or <i>sACN</i>. Enter the node's IP for unicast (best), or leave the broadcast address. Art-Net universes start at 0 and sACN at 1.</p>
+      <p>StageQ refreshes DMX at a steady rate even when nothing is changing. The <b>DMX monitor</b> in Settings shows all 512 channels live, which helps when you're checking addresses.</p>`,
+  },
+  {
+    id: 'audio', title: 'Audio and SMPTE timecode',
+    html: `
+      <p>In <b>Settings → Audio & timecode</b>, choose your audio interface and which outputs carry the music (a stereo pair).</p>
+      <p><b>LTC timecode:</b> set <i>LTC on output</i> to a spare interface output and pick the frame rate your other gear expects. Each song sends its own timecode, sample-locked to the audio. The start time is set in the song's inspector under <i>TC at file start</i>, and new songs get 01:00:00:00, 02:00:00:00 and so on. The yellow readout under the clock shows the timecode being sent.</p>
+      <p>Keep LTC off your PA. It's a loud square-wave signal meant for a console or lighting desk input.</p>`,
+  },
+  {
+    id: 'files', title: 'Saving and files',
+    html: `
+      <p>Shows are saved as <code>.stageq</code> files (File → Save, ⌘S). Audio is linked, not copied, so keep your songs in the same place, or use <b>Replace file…</b> in the inspector if they move. StageQ also autosaves after every change, so an unexpected quit doesn't lose work.</p>
+      <p>⌘Z and ⇧⌘Z undo and redo almost any edit.</p>`,
+  },
+  {
+    id: 'tips', title: 'Show-day tips',
+    html: `
+      <ul>
+        <li>Turn on <b>GO protection</b> in Settings so an accidental double-tap of Space can't skip a cue.</li>
+        <li>Run through the show once with only the virtual stage, then connect the rig.</li>
+        <li>Put a Light cue at the top of the list for your walk-in look and one at the end for the bow.</li>
+        <li>Shortcuts can be changed in <b>Settings → Keyboard shortcuts</b>, for example to map GO to a foot pedal that sends a key press.</li>
+      </ul>`,
+  },
+];

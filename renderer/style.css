@@ -182,3 +182,35 @@ em { font-style: normal; }
 .lockA .aw { display: flex; flex-direction: column; gap: 10px; }
 .lockA .aw b { font: 800 56px/1 Figtree, sans-serif; letter-spacing: .2em; margin-right: -.2em; color: var(--ch); }
 .lockA .aw span { font: 600 15px/1.4 Figtree, sans-serif; letter-spacing: .18em; color: var(--muted); }
+
+/* settings */
+#settings-panel { padding: 0; display: flex; }
+.settings-layout { display: flex; flex: 1; min-height: 0; height: 100%; }
+.set-nav { width: 200px; flex: none; border-right: 1px solid var(--line); padding: 12px 8px; display: flex; flex-direction: column; gap: 2px; background: var(--panel2); }
+.set-nav button { text-align: left; background: none; border: none; color: var(--muted); padding: 8px 10px; border-radius: 6px; }
+.set-nav button:hover { background: var(--hover); color: var(--text); }
+.set-body { flex: 1; overflow: auto; padding: 6px 24px 40px; }
+.set-sec { padding: 14px 0 22px; border-bottom: 1px solid var(--line); }
+.set-sec h2 { font: 800 18px Figtree, sans-serif; color: var(--ch); margin: 4px 0 6px; }
+.set-sec h3 { margin-top: 14px; }
+.kbd { display: inline-block; font: 600 12px 'IBM Plex Mono', ui-monospace, monospace; padding: 3px 8px; margin: 2px 4px 2px 0; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; background: var(--panel); color: var(--text); min-width: 28px; text-align: center; }
+button.kbd:hover { border-color: var(--danger); color: var(--danger); }
+button.kbd.add { color: var(--muted); border-style: dashed; }
+button.kbd.add:hover { border-color: var(--acc); color: var(--acc); }
+button.kbd.capturing { border-color: var(--gold); color: var(--ch); animation: pulse 1s infinite; }
+table.keys td.kl { color: var(--text); font-family: Figtree, sans-serif; width: 300px; }
+#help-btn { margin-left: 10px; }
+
+/* help */
+#help { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; padding: 30px; }
+.help-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; width: min(1050px, 100%); height: min(760px, 100%); display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 60px #0008; }
+.help-head { display: flex; align-items: center; gap: 18px; padding: 12px 18px; border-bottom: 4px solid; border-image: var(--msp-gradient) 1; background: var(--brand); }
+.help-head h1 { font: 800 20px Figtree, sans-serif; margin: 0; }
+.help-main { flex: 1; display: flex; min-height: 0; }
+#help-toc { width: 220px; flex: none; padding: 12px 8px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; background: var(--panel2); overflow: auto; }
+#help-toc button { white-space: normal; text-align: left; background: none; border: none; color: var(--muted); padding: 7px 10px; border-radius: 6px; }
+#help-toc button:hover { background: var(--hover); color: var(--text); }
+#help-body { flex: 1; overflow: auto; padding: 8px 30px 40px; font-size: 14px; line-height: 1.6; user-select: text; }
+#help-body h2 { font: 800 19px Figtree, sans-serif; color: var(--ch); margin: 24px 0 8px; }
+#help-body code { font-family: 'IBM Plex Mono', monospace; background: var(--panel2); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+#help-body li { margin: 4px 0; }

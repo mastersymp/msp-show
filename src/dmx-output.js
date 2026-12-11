@@ -194,6 +194,7 @@ class DmxOutputManager {
       this.driver = null;
       return this.status(msg);
     }
+    this.rateHz = Math.max(1, Math.min(44, Number(config.rateHz) || 40));
     this.timer = setInterval(() => this.tick(), Math.round(1000 / this.rateHz));
     return this.status();
   }

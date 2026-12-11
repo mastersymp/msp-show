@@ -6,6 +6,18 @@ import { AudioEngine } from './audio.js';
 import { Timeline, hexA, textOn } from './timeline.js';
 import { LTC_RATES, parseTimecode, tcAtPosition, formatTc } from './ltc.js';
 import { StageView, SHAPES, DEFAULT_STAGE, defaultPlacement } from './stage.js';
+import { ACTIONS, WORKS_WHILE_TYPING, mergeKeymap, defaultKeymap, comboFromEvent, findAction, formatCombo } from './keymap.js';
+import { HELP_SECTIONS } from './help.js';
+
+const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
+
+// ---------------------------------------------------------------- per-computer preferences
+
+const DEFAULT_PREFS = { goGuardMs: 400, confirmQuit: true, followPlayhead: true, splash: true, dmxRate: 40, autoConnect: true, seenHelp: false };
+let prefs = { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem('msp-prefs') || '{}') };
+function savePrefs() { localStorage.setItem('msp-prefs', JSON.stringify(prefs)); }
+let keymap = mergeKeymap(JSON.parse(localStorage.getItem('msp-keymap') || 'null'));
+function saveKeymap() { localStorage.setItem('msp-keymap', JSON.stringify(keymap)); }
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -254,9 +266,13 @@ function preloadAround() {
 
 // ---------------------------------------------------------------- playback
 
+let lastGo = 0;
 async function go() {
   const c = selectedCue();
   if (!c || S.standbyEnd) return;
+  const now = performance.now();
+  if (prefs.goGuardMs > 0 && now - lastGo < prefs.goGuardMs) { toast('GO ignored (GO protection)'); return; }
+  lastGo = now;
   const i = cueIndex(c.id);
   const next = cues()[i + 1];
   if (next) S.selectedCueId = next.id;
@@ -755,10 +771,16 @@ async function renderSettings() {
   const max = audio.maxChannels;
   const chOpts = (sel, withOff) => (withOff ? [`<option value="0" ${!Number(sel) ? 'selected' : ''}>Off</option>`] : [])
     .concat(Array.from({ length: max }, (_, i) => `<option value="${i + 1}" ${Number(sel) === i + 1 ? 'selected' : ''}>${i + 1}</option>`)).join('');
+  const P = prefs;
+  const sec = (id, title, body, note = '') => `<section class="set-sec" id="set-${id}"><h2>${title}</h2>${note ? `<p class="muted small">${note}</p>` : ''}${body}</section>`;
   el.innerHTML = `
-    <div class="settings-cols">
-    <div>
-      <h3>DMX output</h3>
+    <div class="settings-layout">
+    <nav class="set-nav">
+      ${[['dmx', 'DMX output'], ['audio', 'Audio & timecode'], ['show', 'Show defaults'], ['live', 'Live show'], ['appearance', 'Appearance'], ['keys', 'Keyboard shortcuts'], ['about', 'About']]
+        .map(([id, n]) => `<button data-sec="${id}">${n}</button>`).join('')}
+    </nav>
+    <div class="set-body">
+    ${sec('dmx', 'DMX output', `
       <div class="grid col">
         <label>Interface <select id="out-type">
           <option value="none" ${o.type === 'none' ? 'selected' : ''}>None</option>
@@ -771,21 +793,20 @@ async function renderSettings() {
             <option value="">— choose —</option>
             ${ports.map((p) => `<option value="${esc(p.path)}" ${p.path === o.serialPath ? 'selected' : ''}>${esc(p.path)}${p.manufacturer ? ` (${esc(p.manufacturer)})` : ''}${p.likelyEnttec ? ' ★' : ''}</option>`).join('')}
           </select></label> <button id="out-rescan" class="link">Rescan</button>
-          <p class="muted small">Use the <b>cu.usbserial-…</b> port. ★ marks FTDI-based devices such as the ultraDMX Micro / Pro and Enttec Pro.</p>
+          <p class="muted small">On a Mac use the <b>cu.usbserial-…</b> port. ★ marks FTDI-based devices such as the ultraDMX Micro / Pro and Enttec Pro.</p>
         </div>
         <div id="out-net" class="${o.type === 'artnet' || o.type === 'sacn' ? '' : 'hidden'}">
           <label>Destination IP <input id="out-host" value="${esc(o.host || '')}" placeholder="${o.type === 'sacn' ? 'blank = multicast' : '255.255.255.255 or node IP'}" /></label>
           <label>Universe <input id="out-univ" type="number" min="0" max="32767" value="${o.universe}" class="num" /></label>
           <p class="muted small">Art-Net universes start at 0, sACN at 1. A unicast IP to your node is best.</p>
         </div>
+        <label>Refresh rate <select id="pref-dmxRate">${[25, 30, 40, 44].map((r) => `<option value="${r}" ${P.dmxRate === r ? 'selected' : ''}>${r} Hz</option>`).join('')}</select></label>
+        <label><input type="checkbox" id="pref-autoConnect" ${P.autoConnect ? 'checked' : ''}/> Connect automatically when a show opens</label>
         <div><button id="out-connect" class="primary">Connect</button> <span id="out-msg" class="muted"></span></div>
       </div>
-
       <h3>DMX monitor</h3>
-      <div id="dmx-monitor"></div>
-    </div>
-    <div>
-      <h3>Audio output</h3>
+      <div id="dmx-monitor"></div>`, 'Saved with the show, so each venue file can remember its own interface.')}
+    ${sec('audio', 'Audio & timecode', `
       <div class="grid col">
         <label>Device <select id="au-device">
           <option value="">System default</option>
@@ -800,25 +821,30 @@ async function renderSettings() {
         <label>Frame rate <select id="au-rate">${Object.entries(LTC_RATES).map(([k, r]) => `<option value="${k}" ${k === a.ltcRate ? 'selected' : ''}>${r.label}</option>`).join('')}</select></label>
         <label>Level <input id="au-ltclevel" type="number" min="-40" max="0" step="1" value="${a.ltcLevelDb}" class="num" /> dBFS</label>
         <p class="muted small">Each audio cue sends LTC that is sample-locked to the song. Set each cue's start timecode in its inspector. Keep LTC on its own output, never on the PA.</p>
-      </div>
-      <h3>Appearance</h3>
+      </div>`)}
+    ${sec('show', 'Show defaults', `
+      <div class="grid col">
+        <label>New look fade <input id="def-fade" type="number" min="0" step="0.1" value="${S.show.settings.defaultFade}" class="num" /> s</label>
+        <label>Stop cue / Stop all fade <input id="def-stop" type="number" min="0" step="0.1" value="${S.show.settings.stopFade}" class="num" /> s</label>
+      </div>`, 'Saved with the show.')}
+    ${sec('live', 'Live show', `
+      <div class="grid col">
+        <label><input type="checkbox" id="pref-goGuard" ${P.goGuardMs > 0 ? 'checked' : ''}/> GO protection: ignore a second GO within
+          <input id="pref-goGuardMs" type="number" min="100" max="2000" step="50" value="${P.goGuardMs || 400}" class="num" /> ms</label>
+        <label><input type="checkbox" id="pref-confirmQuit" ${P.confirmQuit ? 'checked' : ''}/> Ask before quitting while audio is playing</label>
+        <label><input type="checkbox" id="pref-followPlayhead" ${P.followPlayhead ? 'checked' : ''}/> Timeline follows the playhead</label>
+        <label><input type="checkbox" id="pref-splash" ${P.splash ? 'checked' : ''}/> Show the splash screen at launch</label>
+      </div>`, 'Saved on this computer.')}
+    ${sec('appearance', 'Appearance', `
       <div class="grid col">
         <label>Theme <select id="ui-theme">
           ${[['system', 'Match my computer'], ['dark', 'Dark'], ['light', 'Light']].map(([v, n]) => `<option value="${v}" ${uiTheme() === v ? 'selected' : ''}>${n}</option>`).join('')}
         </select></label>
-      </div>
-      <h3>Defaults</h3>
-      <div class="grid col">
-        <label>New look fade <input id="def-fade" type="number" min="0" step="0.1" value="${S.show.settings.defaultFade}" class="num" /> s</label>
-        <label>Stop cue fade <input id="def-stop" type="number" min="0" step="0.1" value="${S.show.settings.stopFade}" class="num" /> s</label>
-      </div>
-      <h3>Keyboard</h3>
-      <table class="keys">
-        <tr><td>Space</td><td>GO</td></tr><tr><td>Esc</td><td>Panic</td></tr><tr><td>P</td><td>Pause / resume all</td></tr>
-        <tr><td>.</td><td>Fade out all audio</td></tr><tr><td>B</td><td>Blackout</td></tr><tr><td>↑ ↓</td><td>Move standby</td></tr>
-        <tr><td>M</td><td>Add look at playhead</td></tr><tr><td>R</td><td>Arm record, then 1-9 drop looks</td></tr>
-        <tr><td>← →</td><td>Nudge selected marker (⇧ = 1s)</td></tr><tr><td>⌫</td><td>Delete marker or cue</td></tr><tr><td>⌘Z / ⇧⌘Z</td><td>Undo / redo</td></tr>
-      </table>
+      </div>`, 'Saved on this computer.')}
+    ${sec('keys', 'Keyboard shortcuts', renderKeymapTable(), 'Click a shortcut to remove it, or <b>+</b> to add a new key. Saved on this computer. While ● Rec is armed, keys 1-9 always drop scenes 1-9.')}
+    ${sec('about', 'About', `
+      <p><b>MSP StageQ</b> ${esc(window.msp.version || '')} by MasterSym Productions</p>
+      <p class="muted small">Audio cue playback, DMX lighting synced to the playhead, and SMPTE LTC. <button class="link" id="open-help">Open the How to Use guide</button></p>`)}
     </div>
     </div>`;
   updateOutStatus();
@@ -847,7 +873,7 @@ function updateMonitor() {
 async function connectOutput() {
   const o = S.show.settings.output;
   $('#out-msg') && ($('#out-msg').textContent = 'Connecting…');
-  const st = await window.msp.configureDmx(o);
+  const st = await window.msp.configureDmx({ ...o, rateHz: prefs.dmxRate });
   S.dmxStatus = st;
   updateOutStatus();
   if (st.error) toast(`DMX: ${st.error}`, 'error');
@@ -934,7 +960,7 @@ function loadShowData(data, filePath) {
   S.sceneCache.clear();
   audio.applySettings(S.show.settings.audio);
   renderAll();
-  if (S.show.settings.output.type !== 'none') connectOutput();
+  if (S.show.settings.output.type !== 'none' && prefs.autoConnect) connectOutput();
 }
 
 async function saveShow(saveAs) {
@@ -966,11 +992,12 @@ async function onMenu(cmd) {
   else if (cmd === 'panic') panic();
   else if (cmd === 'blackout') setBlackout(!S.blackout);
   else if (cmd === 'request-close') {
-    if (S.runs.size) {
-      // still allow quitting, but make sure it's intentional
-    }
+    if (S.runs.size && prefs.confirmQuit && !confirm('Audio is still playing. Quit MSP StageQ anyway?')) return;
     if (await confirmDiscard()) window.msp.forceClose();
   }
+  else if (cmd === 'settings') showTab('settings');
+  else if (cmd === 'help') openHelp();
+  else if (cmd === 'shortcuts') { showTab('settings'); setTimeout(() => $('#set-keys') && $('#set-keys').scrollIntoView(), 50); }
 }
 
 // ---------------------------------------------------------------- events
@@ -980,48 +1007,72 @@ function isTyping(e) {
   return t && (t.tagName === 'INPUT' && !['checkbox', 'range', 'color', 'button'].includes(t.type) || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT');
 }
 
-function onKey(e) {
-  const mod = e.metaKey || e.ctrlKey;
-  if (mod && e.key.toLowerCase() === 'z' && !isTyping(e)) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
-  if (e.key === 'Escape') { e.preventDefault(); if (document.activeElement) document.activeElement.blur(); panic(); return; }
-  if (isTyping(e)) { if (e.key === 'Enter') e.target.blur(); return; }
-  const showTab = $('#tab-show').classList.contains('active');
-  if (e.code === 'Space') { e.preventDefault(); if (document.activeElement) document.activeElement.blur(); go(); return; }
-  if (mod && e.key === 'ArrowUp') { e.preventDefault(); moveSelectedCue(-1); return; }
-  if (mod && e.key === 'ArrowDown') { e.preventDefault(); moveSelectedCue(1); return; }
-  if (mod) return;
-  const k = e.key.toLowerCase();
-  if (k === 'p') { togglePauseAll(); return; }
-  if (k === '.') { stopAll(S.show.settings.stopFade); return; }
-  if (k === 'b') { setBlackout(!S.blackout); return; }
-  if (!showTab) return;
+let capturing = null; // { action } while recording a new shortcut
+
+function runAction(id, e) {
   const c = selectedCue();
-  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-    e.preventDefault();
-    const i = cueIndex(S.selectedCueId) + (e.key === 'ArrowUp' ? -1 : 1);
-    if (cues()[i]) { S.selectedCueId = cues()[i].id; S.standbyEnd = false; S.selectedEventId = null; S.focus = 'cues'; renderAll(); }
-    return;
+  const showTabActive = $('#tab-show').classList.contains('active');
+  switch (id) {
+    case 'go': if (document.activeElement) document.activeElement.blur(); go(); return true;
+    case 'panic': if (document.activeElement) document.activeElement.blur(); panic(); return true;
+    case 'pause': togglePauseAll(); return true;
+    case 'stopAll': stopAll(S.show.settings.stopFade); return true;
+    case 'blackout': setBlackout(!S.blackout); return true;
+    case 'undo': undo(); return true;
+    case 'redo': redo(); return true;
+    case 'tabShow': showTab('show'); return true;
+    case 'tabScenes': showTab('scenes'); return true;
+    case 'tabStage': showTab('stage'); return true;
+    case 'tabPatch': showTab('patch'); return true;
+    case 'tabSettings': showTab('settings'); return true;
+    case 'help': openHelp(); return true;
+    case 'moveCueUp': moveSelectedCue(-1); return true;
+    case 'moveCueDown': moveSelectedCue(1); return true;
+    case 'record': S.record = !S.record; toast(S.record ? 'Record armed: press 1-9 to drop looks at the playhead' : 'Record off'); return true;
   }
-  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && S.selectedEventId && c) {
-    e.preventDefault();
-    const ev = (c.events || []).find((x) => x.id === S.selectedEventId);
-    if (ev) {
-      const d = (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1 : 0.1);
+  if (!showTabActive) return false;
+  switch (id) {
+    case 'standbyUp': case 'standbyDown': {
+      const i = cueIndex(S.selectedCueId) + (id === 'standbyUp' ? -1 : 1);
+      if (cues()[i]) { S.selectedCueId = cues()[i].id; S.standbyEnd = false; S.selectedEventId = null; S.focus = 'cues'; renderAll(); }
+      return true;
+    }
+    case 'nudgeLeft': case 'nudgeRight': case 'nudgeLeftBig': case 'nudgeRightBig': {
+      const ev = c && S.selectedEventId && (c.events || []).find((x) => x.id === S.selectedEventId);
+      if (!ev) return false;
+      const d = (id.includes('Left') ? -1 : 1) * (id.endsWith('Big') ? 1 : 0.1);
       mutate(() => { ev.time = Math.max(0, Math.round((ev.time + d) * 100) / 100); }, { render: false });
       renderTimelinePanel();
+      return true;
     }
+    case 'deleteItem':
+      if (S.focus === 'timeline' && S.selectedEventId) deleteEvent(S.selectedEventId);
+      else deleteSelectedCue();
+      return true;
+    case 'addLook':
+      if (c && c.type === 'audio') addEventAt(currentTimeForCue(c));
+      return true;
+  }
+  return false;
+}
+
+function onKey(e) {
+  if (capturing) { captureKey(e); return; }
+  if (!$('#help').classList.contains('hidden') && e.key === 'Escape' && !e.repeat) { e.preventDefault(); closeHelp(); return; }
+  const combo = comboFromEvent(e);
+  const action = findAction(keymap, combo);
+  if (isTyping(e)) {
+    if (action && WORKS_WHILE_TYPING.has(action)) { e.preventDefault(); runAction(action, e); }
+    else if (e.key === 'Enter') e.target.blur();
     return;
   }
-  if (e.key === 'Backspace' || e.key === 'Delete') {
-    e.preventDefault();
-    if (S.focus === 'timeline' && S.selectedEventId) deleteEvent(S.selectedEventId);
-    else deleteSelectedCue();
-    return;
+  if (action) {
+    if (e.repeat && ['go', 'record', 'blackout', 'pause'].includes(action)) { e.preventDefault(); return; }
+    if (runAction(action, e)) { e.preventDefault(); return; }
   }
-  if (k === 'm' && c && c.type === 'audio') { addEventAt(currentTimeForCue(c)); return; }
-  if (k === 'r') { S.record = !S.record; toast(S.record ? 'Record armed: press 1-9 to drop looks at the playhead' : 'Record off'); return; }
-  if (/^[1-9]$/.test(e.key) && S.record) {
-    const sc = S.show.scenes[Number(e.key) - 1];
+  if (S.record && /^Digit[1-9]$/.test(e.code) && !e.metaKey && !e.ctrlKey) {
+    const sc = S.show.scenes[Number(e.code.slice(5)) - 1];
+    const c = selectedCue();
     // Drop on the cue that's driving the lights, else the selected one.
     const target = S.lightSource.type === 'timeline' ? cueById(S.lightSource.cueId) : c;
     if (sc && target && target.type === 'audio') {
@@ -1032,9 +1083,85 @@ function onKey(e) {
   }
 }
 
+// ---------------------------------------------------------------- shortcuts editor
+
+function renderKeymapTable() {
+  const groups = [...new Set(ACTIONS.map((a) => a.group))];
+  return `<div class="keymap">${groups.map((g) => `
+    <h3>${g}</h3>
+    <table class="keys">${ACTIONS.filter((a) => a.group === g).map((a) => `
+      <tr data-action="${a.id}"><td class="kl">${esc(a.label)}</td><td>
+        ${(keymap[a.id] || []).map((k) => `<button class="kbd" data-combo="${esc(k)}" title="Click to remove">${esc(formatCombo(k, IS_MAC))}</button>`).join('')}
+        <button class="kbd add" data-add="1" title="Add a shortcut">+</button>
+      </td></tr>`).join('')}
+    </table>`).join('')}
+    <p><button id="keys-reset">Reset all shortcuts to defaults</button></p></div>`;
+}
+
+function startCapture(action, btn) {
+  capturing = { action, btn };
+  btn.textContent = 'Press keys…';
+  btn.classList.add('capturing');
+}
+
+function captureKey(e) {
+  e.preventDefault();
+  const combo = comboFromEvent(e);
+  if (!combo) return; // modifier only, keep waiting
+  const { action } = capturing;
+  capturing = null;
+  if (combo === 'Escape' && action !== 'panic') { refreshKeymapSection(); return; }
+  const other = findAction(keymap, combo);
+  if (other && other !== action) {
+    keymap[other] = keymap[other].filter((k) => k !== combo);
+    toast(`${formatCombo(combo, IS_MAC)} moved from "${ACTIONS.find((a) => a.id === other).label}"`);
+  }
+  if (!keymap[action].includes(combo)) keymap[action].push(combo);
+  saveKeymap();
+  refreshKeymapSection();
+}
+
+function refreshKeymapSection() {
+  const sec = $('#set-keys');
+  if (!sec) return;
+  const old = $('.keymap', sec);
+  old.outerHTML = renderKeymapTable();
+}
+
+// ---------------------------------------------------------------- help
+
+function openHelp(sectionId) {
+  const h = $('#help');
+  if (!h.dataset.built) {
+    $('#help-toc').innerHTML = HELP_SECTIONS.map((s) => `<button data-help="${s.id}">${esc(s.title)}</button>`).join('')
+      + `<button data-help="__keys">Keyboard shortcuts</button>`;
+    h.dataset.built = '1';
+  }
+  const keysHtml = `<h2 id="help-__keys">Keyboard shortcuts</h2><p class="muted">Change these in Settings → Keyboard shortcuts.</p>
+    <table class="keys">${ACTIONS.map((a) => `<tr><td class="kl">${esc(a.label)}</td><td>${(keymap[a.id] || []).map((k) => `<span class="kbd">${esc(formatCombo(k, IS_MAC))}</span>`).join(' ') || '<span class="muted">none</span>'}</td></tr>`).join('')}</table>`;
+  $('#help-body').innerHTML = HELP_SECTIONS.map((s) => `<h2 id="help-${s.id}">${esc(s.title)}</h2>${s.html}`).join('') + keysHtml;
+  h.classList.remove('hidden');
+  if (sectionId) $(`#help-${sectionId}`)?.scrollIntoView();
+  else $('#help-body').scrollTop = 0;
+}
+function closeHelp() { $('#help').classList.add('hidden'); }
+
+function showTab(name) {
+  const b = $(`#tabs button[data-tab="${name}"]`);
+  if (b) b.click();
+}
+
 function wireEvents() {
-  document.addEventListener('keydown', onKey);
+  document.addEventListener('keydown', onKey, true);
   window.msp.onMenu(onMenu);
+
+  $('#help-btn').addEventListener('click', () => openHelp());
+  $('#help-close').addEventListener('click', closeHelp);
+  $('#help').addEventListener('click', (e) => {
+    if (e.target.id === 'help') closeHelp();
+    const id = e.target.dataset.help;
+    if (id) $(`#help-${id}`)?.scrollIntoView({ behavior: 'smooth' });
+  });
 
   $$('#tabs button[data-tab]').forEach((b) => b.addEventListener('click', () => {
     $$('#tabs button').forEach((x) => x.classList.toggle('active', x === b));
@@ -1125,6 +1252,7 @@ function wireEvents() {
     onAddAt: (t) => addEventAt(t),
     onEditEvent: (id) => { S.selectedEventId = id; renderEventTable(); const inp = $(`#tl-events tr[data-ev="${id}"] select`); inp && inp.focus(); },
   });
+  timeline.follow = timeline.followPref = prefs.followPlayhead;
   // Fix undo for drag: capture original time before mouseup handler runs
   const origUp = timeline.onUp.bind(timeline);
   timeline.onUp = (e) => {
@@ -1343,11 +1471,30 @@ function wireEvents() {
     else if (t.id === 'au-ltclevel') { mutate(() => { a.ltcLevelDb = Number(t.value); }, { render: false }); audio.applySettings({ ltcLevelDb: a.ltcLevelDb }); }
     else if (t.id === 'def-fade') { mutate(() => { S.show.settings.defaultFade = Math.max(0, Number(t.value) || 0); }, { render: false }); $('#tl-fade').value = S.show.settings.defaultFade; }
     else if (t.id === 'ui-theme') setUiTheme(t.value);
+    else if (t.id && t.id.startsWith('pref-')) {
+      const k = t.id.slice(5);
+      if (k === 'goGuard') prefs.goGuardMs = t.checked ? Math.max(100, Number($('#pref-goGuardMs').value) || 400) : 0;
+      else if (k === 'goGuardMs') { if ($('#pref-goGuard').checked) prefs.goGuardMs = Math.max(100, Number(t.value) || 400); }
+      else if (k === 'dmxRate') { prefs.dmxRate = Number(t.value); if (S.show.settings.output.type !== 'none') connectOutput(); }
+      else prefs[k] = t.checked;
+      savePrefs();
+      if (k === 'followPlayhead') timeline.follow = timeline.followPref = prefs.followPlayhead;
+    }
     else if (t.id === 'def-stop') mutate(() => { S.show.settings.stopFade = Math.max(0, Number(t.value) || 0); }, { render: false });
   });
   sp.addEventListener('click', async (e) => {
-    if (e.target.id === 'out-connect') connectOutput();
-    if (e.target.id === 'out-rescan') renderSettings();
+    const t = e.target;
+    if (t.id === 'out-connect') connectOutput();
+    if (t.id === 'out-rescan') renderSettings();
+    if (t.id === 'open-help') openHelp();
+    if (t.dataset.sec) $(`#set-${t.dataset.sec}`)?.scrollIntoView({ behavior: 'smooth' });
+    if (t.id === 'keys-reset') { keymap = defaultKeymap(); saveKeymap(); refreshKeymapSection(); toast('Shortcuts reset'); }
+    const row = t.closest('tr[data-action]');
+    if (row && t.classList.contains('kbd')) {
+      const action = row.dataset.action;
+      if (t.dataset.add) startCapture(action, t);
+      else if (t.dataset.combo) { keymap[action] = keymap[action].filter((k) => k !== t.dataset.combo); saveKeymap(); refreshKeymapSection(); }
+    }
   });
 }
 
@@ -1468,7 +1615,8 @@ async function boot() {
   setInterval(lightingTick, 1000 / 60);
   setInterval(async () => { if (S.show.settings.output.type !== 'none') { S.dmxStatus = await window.msp.dmxStatus(); updateOutStatus(); } }, 2000);
   requestAnimationFrame(uiLoop);
-  setTimeout(() => { const sp = $('#splash'); sp.classList.add('hide'); setTimeout(() => sp.remove(), 600); }, 1400);
+  setTimeout(() => { const sp = $('#splash'); sp.classList.add('hide'); setTimeout(() => sp.remove(), 600); }, prefs.splash ? 1400 : 0);
+  if (!prefs.seenHelp) setTimeout(() => { openHelp(); prefs.seenHelp = true; savePrefs(); }, prefs.splash ? 1600 : 200);
   // Browsers start AudioContext suspended until a user gesture.
   const resume = () => { if (audio.ctx.state !== 'running') audio.ctx.resume(); };
   window.addEventListener('mousedown', resume);

@@ -1,7 +1,10 @@
 'use strict';
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+const verArg = process.argv.find((a) => a.startsWith('--msp-version='));
+
 contextBridge.exposeInMainWorld('msp', {
+  version: verArg ? verArg.split('=')[1] : '',
   openAudioDialog: () => ipcRenderer.invoke('dialog:open-audio'),
   readFile: (p) => ipcRenderer.invoke('file:read', p),
   fileExists: (p) => ipcRenderer.invoke('file:exists', p),
