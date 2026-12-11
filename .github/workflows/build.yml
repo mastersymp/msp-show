@@ -28,9 +28,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Intel Mac runner: the arm64 (macos-latest) pool keeps running out of capacity.
-          # electron-builder still makes both the Intel and Apple Silicon .dmg here.
+          # Two Mac builds on different GitHub runner pools. Each one makes BOTH the
+          # Intel and Apple Silicon .dmg; the release uses whichever finishes, because
+          # GitHub's Mac pools often cancel jobs for lack of capacity.
           - os: macos-15-intel
+            script: dist:mac
+          - os: macos-latest
             script: dist:mac
           - os: windows-latest
             script: dist:win
@@ -56,8 +59,10 @@ jobs:
   # Publishes a GitHub Release named after package.json's version (v0.1.0, ...)
   # on every push to main. Bump "version" in package.json for a new release;
   # pushing again with the same version refreshes that release's installers.
+  # It runs even if one Mac build was cancelled, but only publishes when the
+  # Windows installer and both Mac installers are all there.
   release:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: always() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: build
     runs-on: ubuntu-latest
     steps:
@@ -68,6 +73,10 @@ jobs:
         with:
           path: out
           merge-multiple: true
+      - name: Check every installer is there
+        run: |
+          ls -la out || true
+          ls out/*.exe && ls out/*mac-x64.dmg && ls out/*mac-arm64.dmg
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
