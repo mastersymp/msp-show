@@ -48,7 +48,10 @@
         "dmg"
       ],
       "identity": "-",
-      "hardenedRuntime": false
+      "hardenedRuntime": false,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "MSP StageQ listens to an audio input only when you turn on incoming SMPTE timecode (chase)."
+      }
     },
     "dmg": {
       "artifactName": "MSP-StageQ-${version}-mac-${arch}.${ext}"

@@ -222,13 +222,14 @@ ipcMain.handle('show:read', async (_e, p) => {
 
 // ---------- App lifecycle ----------
 
+// Audio devices (output list + timecode input) and MIDI input/MSC.
+const ALLOWED_PERMISSIONS = new Set(['media', 'speaker-selection', 'midi', 'midiSysex']);
+
 app.whenReady().then(() => {
-  // Allow the renderer to list audio output devices (labels need "media" permission).
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
-    cb(permission === 'media' || permission === 'speaker-selection');
+    cb(ALLOWED_PERMISSIONS.has(permission));
   });
-  session.defaultSession.setPermissionCheckHandler((_wc, permission) =>
-    permission === 'media' || permission === 'speaker-selection');
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS.has(permission));
   app.setAboutPanelOptions({
     applicationName: 'MSP StageQ',
     applicationVersion: app.getVersion(),

@@ -328,3 +328,5 @@ body.no-stage:not(.insp-side) #right-col { display: none; }
 #lib-detail { flex: 1; display: flex; flex-direction: column; gap: 6px; }
 #lib-detail .lib-name { color: var(--text); font-size: 14px; }
 .lib-chs { margin: 0; padding-left: 22px; columns: 2; font: 12px 'IBM Plex Mono', monospace; color: var(--text); max-height: 130px; overflow: auto; }
+#clock-tc.chasing { color: var(--gold, #d4a800); }
+#clock-tc.chasing::after { content: " IN"; font-size: 0.7em; opacity: 0.8; }

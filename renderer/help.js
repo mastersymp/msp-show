@@ -113,7 +113,17 @@ export const HELP_SECTIONS = [
     html: `
       <p>In <b>Settings → Audio & timecode</b>, choose your audio interface and which outputs carry the music (a stereo pair).</p>
       <p><b>LTC timecode:</b> set <i>LTC on output</i> to a spare interface output and pick the frame rate your other gear expects. Each song sends its own timecode, sample-locked to the audio. The start time is set in the song's inspector under <i>TC at file start</i>, and new songs get 01:00:00:00, 02:00:00:00 and so on. The yellow readout under the clock shows the timecode being sent.</p>
-      <p>Keep LTC off your PA. It's a loud square-wave signal meant for a console or lighting desk input.</p>`,
+      <p>Keep LTC off your PA. It's a loud square-wave signal meant for a console or lighting desk input.</p>
+      <p><b>Timecode in (chase):</b> to run lights from someone else's playback (a DAW, QLab, a video server), send their LTC into an input on your interface. In <b>Settings → Audio & timecode → Timecode in</b>, tick <i>Follow incoming SMPTE LTC</i>, pick the device and input, and set the frame rate above to match. StageQ finds the song whose <i>TC at file start</i> range covers the incoming time and runs its lighting timeline at that point. Choose <i>Play the audio cue too</i> if StageQ should also play that song, locked to the timecode. When timecode stops, the lights hold (and chased audio stops) after the <i>Keep going for</i> time. While timecode is arriving, the readout under the clock turns gold and shows <i>IN</i>. On a Mac the first time you turn it on, macOS asks to allow microphone access: that's the audio input, allow it.</p>`,
+  },
+  {
+    id: 'midi', title: 'MIDI control',
+    html: `
+      <p>Any MIDI controller, keyboard, pad, foot controller or another computer can run StageQ. Set it up in <b>Settings → MIDI</b>. <i>Listen to</i> picks one input or all of them. <i>Last received</i> shows what's arriving, which is handy for checking a cable.</p>
+      <p><b>Mapping:</b> choose what you want (GO, Panic, Pause, Blackout, House lights, Tap tempo, a cue, a live button…), click <b>Learn</b>, then press the note, pad or button. Notes and program changes press; a CC presses when it goes past halfway and releases when it comes back. <i>Grand master</i> and <i>Live master</i> follow a CC fader.</p>
+      <p><b>Live buttons:</b> select a button on the Live page and click <b>Learn</b> next to MIDI. Flash buttons stay on while the note is held.</p>
+      <p><b>MIDI Show Control (MSC):</b> GO, STOP and RESUME work with no setup. GO with a cue number fires that cue; GO with no number is the GO button. STOP pauses everything (or stops the named cue), RESUME carries on, and ALL_OFF / RESET is Panic. Set the device ID if your controller talks to more than one machine (127 answers everything).</p>
+      <p>Mappings are saved with the show, so each show can have its own controller layout.</p>`,
   },
   {
     id: 'files', title: 'Saving and files',
