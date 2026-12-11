@@ -3100,6 +3100,26 @@ function makeStageDual(v2, key, opts3d) {
   return dual;
 }
 
+// Time of day in the header (12 / 24-hour remembered on this computer; default follows the system).
+function startWallClock() {
+  const el = $('#wallclock'); if (!el) return;
+  const tick = () => {
+    const now = new Date();
+    const pref = localStorage.getItem('msp-clock-24');
+    const opts = { hour: '2-digit', minute: '2-digit', second: '2-digit' };
+    if (pref) opts.hour12 = pref === '12';
+    $('#wall-time').textContent = now.toLocaleTimeString([], opts);
+    $('#wall-date').textContent = now.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+  };
+  el.addEventListener('click', () => {
+    const is12 = new Intl.DateTimeFormat([], { hour: 'numeric', hour12: localStorage.getItem('msp-clock-24') ? localStorage.getItem('msp-clock-24') === '12' : undefined }).resolvedOptions().hour12;
+    localStorage.setItem('msp-clock-24', is12 ? '24' : '12');
+    tick();
+  });
+  tick();
+  setInterval(tick, 250);
+}
+
 function wireStage() {
   stageView = new StageView($('#stage-canvas'), {
     editable: true,
@@ -3382,6 +3402,7 @@ async function boot() {
   audio = new AudioEngine();
   wireEvents();
   wireStage();
+  startWallClock();
   wireLive();
   let restored = false;
   try {

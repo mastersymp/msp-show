@@ -157,6 +157,7 @@ export const HELP_SECTIONS = [
     id: 'tips', title: 'Show-day tips',
     html: `
       <ul>
+        <li>The clock at the top right shows the time of day. Click it to switch between 12- and 24-hour.</li>
         <li>Turn on <b>GO protection</b> in Settings so an accidental double-tap of Space can't skip a cue.</li>
         <li>Run through the show once with only the virtual stage, then connect the rig.</li>
         <li>Put a Light cue at the top of the list for your walk-in look and one at the end for the bow.</li>

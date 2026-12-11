@@ -443,6 +443,8 @@ app.whenReady().then(async () => {
     await sleep(300);
     const after = await js(`window.__msp.S.livePos ? window.__msp.S.livePos.size : 0`);
     check('aim a mover by hand on the Live page, then Release all', live && outPan && Math.abs(outPan[0] - live.pan) <= 1 && Math.abs(outPan[1] - live.tilt) <= 1 && after === 0, JSON.stringify({ live, outPan, after }));
+    const wall = await js(`(() => { const t = document.querySelector('#wall-time').textContent; const r = document.querySelector('#wallclock').getBoundingClientRect(); document.querySelector('#wallclock').click(); const t2 = document.querySelector('#wall-time').textContent; document.querySelector('#wallclock').click(); return { t, t2, right: Math.round(window.innerWidth - r.right) }; })()`);
+    check('time-of-day clock in the header, click switches 12 / 24-hour', /\d{1,2}:\d{2}:\d{2}/.test(wall.t) && wall.t !== wall.t2 && wall.right < 40, JSON.stringify(wall));
     // MIDI: a mapped note toggles blackout; MSC GO with a cue number fires that cue; MSC STOP pauses.
     const bo0 = await js(`window.__msp.S.blackout`);
     await js(`(() => { const m = window.__msp; m.mutate(() => { m.midiMap().map['note:1:60'] = 'blackout'; }); m.handleMidi([0x90, 60, 100]); m.handleMidi([0x80, 60, 0]); })()`);
