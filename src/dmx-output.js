@@ -4,6 +4,7 @@
 
 const dgram = require('dgram');
 const crypto = require('crypto');
+const { friendlyPortName, macUsbInfo, matchUsb } = require('./usb-names');
 
 // ---------- Packet builders (pure, unit-tested) ----------
 
@@ -164,9 +165,10 @@ class DmxOutputManager {
   static async listSerialPorts() {
     try {
       const { SerialPort } = require('serialport');
-      const ports = await SerialPort.list();
+      const [ports, usb] = await Promise.all([SerialPort.list(), macUsbInfo()]);
       return ports.map((p) => ({
         path: p.path,
+        name: friendlyPortName(p, matchUsb(p, usb)),
         manufacturer: p.manufacturer || '',
         serialNumber: p.serialNumber || '',
         vendorId: p.vendorId || '',
@@ -183,7 +185,11 @@ class DmxOutputManager {
     this.config = { ...config };
     const { type } = config;
     try {
-      if (type === 'enttec') this.driver = new EnttecProDriver(config.serialPath);
+      this.deviceName = '';
+      if (type === 'enttec') {
+        this.driver = new EnttecProDriver(config.serialPath);
+        DmxOutputManager.listSerialPorts().then((ports) => { const p = ports.find((x) => x.path === config.serialPath); this.deviceName = p ? p.name : ''; }).catch(() => {});
+      }
       else if (type === 'artnet') this.driver = new ArtNetDriver(config.host, Number(config.universe) || 0);
       else if (type === 'sacn') this.driver = new SacnDriver(Number(config.universe) || 1, config.host || undefined);
       else this.driver = null;
@@ -228,6 +234,7 @@ class DmxOutputManager {
       connected: !!this.driver && !(this.driver && this.driver.error),
       error: error || (this.driver && this.driver.error) || null,
       framesSent: this.framesSent,
+      deviceName: this.deviceName || '',
       config: this.config,
     };
   }

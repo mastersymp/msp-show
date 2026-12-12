@@ -231,7 +231,7 @@ table.keys td.kl { color: var(--text); font-family: Figtree, sans-serif; width: 
 #live-side { flex: 1; min-height: 0; padding: 12px; overflow: auto; gap: 10px; }
 #live-side.hidden-side { display: none; }
 #live-grid { flex: 1; overflow: auto; padding: 14px; display: grid; gap: 12px; align-content: start; }
-.lbtn { position: relative; aspect-ratio: 1.35; border-radius: 12px; border: 2px solid var(--line); background: var(--panel2); color: var(--text);
+.lbtn { position: relative; min-height: 0; border-radius: 12px; border: 2px solid var(--line); background: var(--panel2); color: var(--text);
   display: flex; flex-direction: column; justify-content: flex-end; padding: 10px 12px; text-align: left; font: 800 16px Figtree, sans-serif; overflow: hidden; cursor: pointer; }
 .lbtn .bar { position: absolute; left: 0; top: 0; right: 0; height: 6px; }
 .lbtn .kind { font: 600 10px Figtree; letter-spacing: 1.5px; text-transform: uppercase; color: var(--muted); }
@@ -365,3 +365,36 @@ canvas.stage3d:active { cursor: grabbing; }
 #wall-date { color: var(--muted); font-size: 11px; }
 #outstatus { flex-shrink: 0; }
 #standby { min-width: 0; flex-shrink: 1; }
+
+/* Live grid: placed buttons, empty cells in edit mode, resize handle, speed knobs */
+#live-grid { grid-auto-rows: 100px; }
+.lcell { border: 2px dashed color-mix(in srgb, var(--line) 70%, transparent); border-radius: 12px; background: transparent; color: var(--muted); font-size: 22px; opacity: .55; cursor: copy; }
+.lcell:hover { opacity: 1; border-color: var(--acc); color: var(--acc); }
+#live-grid.editing .lbtn { cursor: grab; }
+.lbtn.moving { opacity: .85; outline: 2px solid var(--acc); }
+.lbtn .rs { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, var(--ch) 50%); border-bottom-right-radius: 10px; }
+.lbtn .linked { margin-left: 4px; color: var(--c); font-size: 12px; }
+.knob { display: inline-flex; flex-direction: column; align-items: center; cursor: ns-resize; user-select: none; line-height: 1; }
+.knob svg { width: 36px; height: 36px; }
+.knob .kt { fill: none; stroke: var(--line); stroke-width: 4; stroke-linecap: round; }
+.knob .kv { fill: none; stroke: var(--gold); stroke-width: 4; stroke-linecap: round; }
+.knob .kd { fill: var(--text); }
+.knob b { font: 600 10px 'IBM Plex Mono', monospace; color: var(--muted); margin-top: 1px; }
+.lbtn .knob.small { position: absolute; right: 8px; bottom: 10px; }
+.lbtn .knob.small svg { width: 30px; height: 30px; }
+.knob-row { display: flex; align-items: center; gap: 10px; }
+
+/* show / hide panels */
+.panel-off { display: none !important; }
+#panels-menu { position: fixed; z-index: 60; min-width: 200px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.25); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+#panels-menu.hidden { display: none; }
+#panels-menu .pm-title { font: 600 11px Figtree; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
+#panels-menu label { display: flex; gap: 8px; align-items: center; }
+#panels-menu button { align-self: flex-start; }
+#show-top.panel-off + #timeline-panel { flex: 1; height: auto; }
+#tab-live:has(#live-panel.panel-off) #live-right { flex: 1; width: auto; }
+#live-right:has(#live-side.panel-off) #live-stage-panel { flex: 1; height: auto; }
+#tab-scenes:has(#scene-editor.panel-off) #fx-right { flex: 1; width: auto; }
+#fx-right:has(#fx-sandbox-panel.panel-off) #fx-stage-panel { max-height: none; }
+#tab-stage:has(#stage-panel.panel-off) #stage-props { flex: 1; width: auto; }
+#right-col:has(#mini-stage-panel.panel-off) #inspector { flex: 1; }

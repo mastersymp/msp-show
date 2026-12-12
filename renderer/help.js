@@ -24,6 +24,8 @@ export const HELP_SECTIONS = [
       </ul>
       <p><b>Right-click</b> a cue for quick actions: fire it, rename, duplicate, replace the file, show it in Finder, turn SMPTE on or off, set what happens next, insert a new cue after it, move it or delete it. Right-click empty space in the list to add a cue.</p>
       <p><b>Then</b> controls what happens next. <i>Auto-continue</i> fires the next cue at the same time, for example a song together with a light cue. <i>Auto-follow</i> fires the next cue when this one finishes, so songs can run back to back.</p>
+      <p><b>Pre-wait and post-wait.</b> A cue's <i>Pre-wait</i> is how long it waits after GO before it starts (the Status column counts it down). <i>Post-wait</i> delays the next cue: with Auto-continue it fires that long after this cue starts, and with Auto-follow that long after it ends. Stop all and Panic cancel any waits.</p>
+      <p><b>Panels.</b> Click <b>▤ Panels</b> at the top right to show or hide any panel on the page you're on (the cue list, cue info, stage view, timeline, Live buttons, side panels and so on). Each computer remembers its own layout. <i>Show all</i> brings everything back.</p>
       <p><b>Panic</b> (Esc) stops all audio at once and, unless you turn it off in Settings → Live show, also blacks out the lights and releases every Live button. Press <b>B</b> to bring the lights back. <b>House</b> (H) brings up a working light on every fixture that overrides everything, including Blackout and the GM. Choose its level or a scene in Settings → Show defaults.</p>
       <p><b>Pause</b> (P) holds all audio and the lights freeze with it. <b>Stop all</b> (.) fades out the audio. <b>Panic</b> (Esc) stops all audio in 0.3 s. <b>Blackout</b> (B) and the <b>GM</b> (grand master) fader only affect intensity and colour channels, so moving heads don't swing home.</p>
       <p>Click anywhere on a playing song's waveform to jump there. The lights snap to the right look for that moment.</p>`,
@@ -61,6 +63,8 @@ export const HELP_SECTIONS = [
         <li>A <b>chase</b> steps through scenes in time. Set the speed in BPM and how many beats each step lasts. Choose <i>Loop</i>, <i>Bounce</i> or <i>Random</i>, and add a crossfade so steps blend into each other.</li>
         <li>An <b>effect</b> is a built-in movement: <i>Strobe</i>, <i>Pulse</i> and <i>Sweep</i> work on intensity over whatever look is on stage. <i>Colour fade</i> and <i>Rainbow</i> take over the colour. Tick the fixtures it should run on (none ticked means all). <i>Spread</i> offsets the fixtures so the effect ripples across the rig.</li>
         <li>Tick <b>Follow tap tempo</b> to lock a chase or effect to the tempo you tap on the Live page.</li>
+        <li>Every chase and effect has its own <b>Speed knob</b>, separate from the BPM and tap tempo: drag it up to go faster (up to 4×) or down to go slower (down to ¼×). Double-click it for 1×. It also works when the chase or effect follows tap tempo.</li>
+        <li><b>+ Preset…</b> adds a ready-made chase or effect: rainbow, breathe, strobes, sweep, red/blue, fire, ocean and sunset effects, and chases such as red-green-blue, rainbow, odd/even, one at a time and a bouncing "knight rider". Chase presets make the scenes they need from your patched fixtures (named <i>Preset · …</i>), so you can change them afterwards.</li>
         <li>The <b>Stage preview</b> on the right shows it as you edit. Tick <b>Send to rig</b> to watch it on the real lights too.</li>
       </ul>
       <p>To put one on a song, pick it under <b>Look</b> above the waveform and double-click the waveform. Chases and effects show as blocks on the top row of the lane. Drag a block to move it, drag its right edge to make it longer or shorter, and set its fade in the list below. It fades in and out by that time and plays over the song's looks.</p>`,
@@ -72,11 +76,13 @@ export const HELP_SECTIONS = [
       <ul>
         <li>Click a button to fire it. <i>Toggle</i> buttons stay on until you click again. <i>Flash</i> buttons stay on only while you hold them.</li>
         <li>The latest button wins where two use the same channels. Releasing a button hands those channels back to the timeline or last cue.</li>
-        <li><b>Release all</b> (X) clears every live button. <b>Live master</b> scales all live buttons together.</li>
+        <li><b>⟲ Back to show</b> (⇧X) lets go of every live button and every mover you aimed by hand, and fades back to what the show is doing over the time next to it (2 s unless you change it). <b>Release all</b> (X) does the same straight away, using each button's own fade. <b>Live master</b> scales all live buttons together.</li>
+        <li><b>Touching buttons take turns</b> (like Lightkey): buttons that sit side by side or one above the other work as a group, so turning one on turns the others it touches off. They show ⇋. Leave an empty cell between buttons you want to have on together. Flash buttons are never part of a group. Untick it on the toolbar to turn this off. (Shows made before this version start with it off, because all their buttons touched.)</li>
+        <li>Chase and effect buttons have their own small <b>speed knob</b>: drag it up or down (double-click for 1×). It works on top of the chase's or effect's own speed.</li>
         <li>The <b>Stage</b> view on the right shows the live output on your virtual stage as you fire buttons. Click <b>Bigger</b> to enlarge it, or double-click it to open the Stage tab.</li>
         <li><b>TAP</b> (T) a few times in time with the music to set the BPM. The dot flashes on the beat.</li>
       </ul>
-      <p>Tick <b>Edit buttons</b> to add buttons, choose what each one fires, set its label, colour, fade and mode, and drag to reorder them. Buttons with the same <b>Group</b> name replace each other, like radio buttons.</p>
+      <p>Tick <b>Edit buttons</b> to lay out the grid: empty cells show as <b>+</b>, so click one to add a button there. Drag a button to move it, and drag its bottom-right corner (or set <i>Size</i>) to make it wider or taller. Choose what each button fires and set its label, colour, fade and mode in the side panel. <b>Columns</b> sets how wide the grid is. Buttons with the same <b>Group</b> name replace each other, like radio buttons.</p>
       <p><b>Keys and foot pedals.</b> In edit mode, click <b>Set</b> next to <i>Key or foot pedal</i> and press the key or pedal. Most USB foot pedals type a normal key such as Page Down. On the Live page a button key wins over the normal shortcut. On other pages it only fires if the key isn't already a shortcut.</p>`,
   },
   {
@@ -117,7 +123,7 @@ export const HELP_SECTIONS = [
   {
     id: 'dmx', title: 'DMX setup',
     html: `
-      <p><b>USB (DMXking ultraDMX Micro / ultraDMX Pro, Enttec DMX USB Pro):</b> plug it in, then go to <b>Settings → DMX output</b>, choose <i>USB</i>, and pick the port marked ★. On a Mac it's called <code>cu.usbserial-…</code>. Windows needs the FTDI VCP driver from DMXking or Enttec.</p>
+      <p><b>USB (DMXking ultraDMX Micro / ultraDMX Pro, Enttec DMX USB Pro):</b> plug it in, then go to <b>Settings → DMX output</b>, choose <i>USB</i>, and pick your interface. The list shows the device's name (for example <i>DMXking ultraDMX MAX</i> or <i>Enttec DMX USB Pro</i>) with its port, and ★ marks the likely ones. Once connected, the top bar shows the device's name too; hover over it to see the port. Windows needs the FTDI VCP driver from DMXking or Enttec.</p>
       <p><b>Network (DMXking eDMX nodes, consoles, visualisers):</b> choose <i>Art-Net</i> or <i>sACN</i>. Enter the node's IP for unicast (best), or leave the broadcast address. Art-Net universes start at 0 and sACN at 1.</p>
       <p>StageQ refreshes DMX at a steady rate even when nothing is changing. The <b>DMX monitor</b> in Settings shows all 512 channels live, which helps when you're checking addresses.</p>`,
   },
@@ -153,6 +159,14 @@ export const HELP_SECTIONS = [
         <li><b>Saving is crash-safe:</b> the show is written to a temporary file first, so a crash mid-save never damages your show file.</li>
         <li><b>Updates:</b> when a new version is released, a bar at the top tells you and links to the download page. Turn it off or check by hand in Settings → About, or use Help → Check for Updates.</li>
       </ul>`,
+  },
+  {
+    id: 'support', title: 'Support StageQ',
+    html: `
+      <p>MSP StageQ is free. If it helps your shows, you can support its development with a PayPal donation. Any amount is appreciated.</p>
+      <p><button class="primary" data-ext="https://paypal.me/OJSymister">Donate in US dollars (PayPal)</button>
+        <button data-ext="https://paypal.me/OSymister">Donate in Jamaican dollars (PayPal)</button></p>
+      <p class="muted small">The links open PayPal in your browser.</p>`,
   },
   {
     id: 'tips', title: 'Show-day tips',

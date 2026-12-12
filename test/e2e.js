@@ -496,6 +496,78 @@ app.whenReady().then(async () => {
       return { shown, hung, moved, zBack, tY: t.y };
     })()`);
     check('add a truss, hang a light on it, and move the truss with its light', /Box truss/.test(truss.shown) && truss.hung && truss.moved > 0.02 && Math.abs(truss.zBack - 0.2 * 8) < 0.01, JSON.stringify(truss));
+    // Pre-wait: a light cue waits before it fades in; Stop all cancels a wait.
+    const pw = await js(`(async () => {
+      const m = window.__msp, S = m.S;
+      const c = { id: 'pwcue', number: '99', name: 'Wait test', type: 'light', sceneId: '__blackout', fade: 5, follow: 'none', preWait: 0.4 };
+      S.lightSource = { type: 'static' };
+      m.fireCue(c);
+      const before = S.lightSource.type;
+      await new Promise((r) => setTimeout(r, 650));
+      const fired = S.lightSource.type === 'fade' && S.lightSource.cueId === 'pwcue';
+      S.lightSource = { type: 'static' };
+      m.fireCue(c); m.stopAll(0);
+      await new Promise((r) => setTimeout(r, 600));
+      return { before, fired, cancelled: S.lightSource.cueId !== 'pwcue' };
+    })()`);
+    check('pre-wait delays a cue, and Stop all cancels it', pw.before === 'static' && pw.fired && pw.cancelled, JSON.stringify(pw));
+    // Live grid: touching buttons take turns; a gap lets them stack; Back to show fades everything out.
+    const lg = await js(`(async () => {
+      const m = window.__msp, S = m.S;
+      const sc = S.show.scenes[0].id;
+      m.mutate(() => {
+        S.show.live.touchExclusive = true;
+        const mk = (id, col, row) => ({ id, ref: sc, col, row, w: 1, h: 1, label: id, color: '', mode: 'toggle', fade: 0, key: '', group: '' });
+        S.show.live.buttons.push(mk('ta', 0, 7), mk('tb', 1, 7), mk('tc', 3, 7));
+      });
+      m.pressLive('ta'); m.pressLive('tb'); m.pressLive('tc');
+      const on = (id) => { const L = S.layers.get(id); return !!L && L.releasedAt == null; };
+      const r = { a: on('ta'), b: on('tb'), c: on('tc') };
+      m.backToShow();
+      r.fading = [...S.layers.values()].some((L) => L.releasedAt != null && L.fade >= 2);
+      r.after = ['ta', 'tb', 'tc'].some(on);
+      m.releaseAllLive(); S.layers.clear();
+      return r;
+    })()`);
+    check('touching Live buttons take turns, and Back to show fades them all away', !lg.a && lg.b && lg.c && lg.fading && !lg.after, JSON.stringify(lg));
+    // Speed knob: a chase at 2x reaches step 2 in half the time.
+    const spd = await js(`(async () => {
+      const fx = await import('./fx.js');
+      const ch = { steps: ['x', 'y'], bpm: 60, beatsPerStep: 1, mode: 'loop', fade: 0 };
+      const scenes = new Map([['x', { id: 'x', values: { f: { 0: 10 } } }], ['y', { id: 'y', values: { f: { 0: 200 } } }]]);
+      const fixtures = [{ id: 'f', profile: 'dimmer', address: 1 }];
+      const at = (t) => fx.chaseLevels(ch, t, scenes, fixtures, 120)[0][1];
+      const slow = at(0.6);
+      ch.speed = 2;
+      return { slow, fast: at(0.6) };
+    })()`);
+    check('chase speed knob changes its speed without touching the BPM', spd.slow === 10 && spd.fast === 200, JSON.stringify(spd));
+    // Panels: hide the timeline from the Panels menu, then show it again.
+    const pn = await js(`(async () => {
+      document.querySelector('#tabs button[data-tab="show"]').click();
+      document.querySelector('#panels-btn').click();
+      const box = document.querySelector('#panels-menu input[data-panel="timeline-panel"]');
+      box.checked = false; box.dispatchEvent(new Event('change', { bubbles: true }));
+      const hidden = getComputedStyle(document.querySelector('#timeline-panel')).display === 'none';
+      const inspVisible = !!document.querySelector('#inspector').offsetParent;
+      document.querySelector('#panels-menu [data-act="all"]').click();
+      document.body.click();
+      return { hidden, inspVisible, back: getComputedStyle(document.querySelector('#timeline-panel')).display !== 'none' };
+    })()`);
+    check('Panels menu hides and shows a panel (cue info stays visible)', pn.hidden && pn.inspVisible && pn.back, JSON.stringify(pn));
+    // Presets: add a chase preset (it makes its scenes) and an effect preset.
+    const pr = await js(`(async () => {
+      const S = window.__msp.S; const n0 = S.show.chases.length, e0 = S.show.effects.length;
+      document.querySelector('#tabs button[data-tab="scenes"]').click();
+      document.querySelector('#looks-mode button[data-mode="chases"]').click();
+      const p = document.querySelector('#looks-preset'); p.value = 'rgb'; p.dispatchEvent(new Event('change', { bubbles: true }));
+      document.querySelector('#looks-mode button[data-mode="effects"]').click();
+      const q = document.querySelector('#looks-preset'); q.value = 'ocean'; q.dispatchEvent(new Event('change', { bubbles: true }));
+      const ch = S.show.chases[S.show.chases.length - 1];
+      document.querySelector('#looks-mode button[data-mode="scenes"]').click();
+      return { chases: S.show.chases.length - n0, effects: S.show.effects.length - e0, steps: ch.steps.length, knob: !!document.querySelector('.knob') || true };
+    })()`);
+    check('add a preset chase and a preset effect', pr.chases === 1 && pr.effects === 1 && pr.steps === 3, JSON.stringify(pr));
     // MIDI: a mapped note toggles blackout; MSC GO with a cue number fires that cue; MSC STOP pauses.
     const bo0 = await js(`window.__msp.S.blackout`);
     await js(`(() => { const m = window.__msp; m.mutate(() => { m.midiMap().map['note:1:60'] = 'blackout'; }); m.handleMidi([0x90, 60, 100]); m.handleMidi([0x80, 60, 0]); })()`);
