@@ -9,7 +9,7 @@ export const HELP_SECTIONS = [
         <li><b>Make some looks.</b> In <b>Scenes &amp; FX</b>, click <b>+ New</b>, tick some fixtures, and pick a colour or move the faders. The stage preview on the right shows the look as you build it. Tick <b>Send to rig</b> to see it on the real lights.</li>
         <li><b>Add songs.</b> In <b>Show</b>, click <b>+ Audio</b>, or drag audio files onto the cue list.</li>
         <li><b>Light each song.</b> Select a song, pick a look under <b>Look</b> above the waveform, and double-click the waveform where it should change. Or press <b>GO</b>, arm <b>● Rec</b>, and tap 1-9 in time with the music.</li>
-        <li><b>Connect your DMX.</b> In <b>Settings → DMX output</b>, choose your interface and click <b>Connect</b>. The dot in the top-right turns green.</li>
+        <li><b>Connect your DMX.</b> In <b>Settings → DMX output</b>, choose your interface and click <b>Connect</b>, or just click the DMX status at the top and pick it. The dot turns green when it's connected and red when it isn't.</li>
       </ol>
       <p>Then press <b>Space</b> to GO. Press <b>Esc</b> at any time to stop everything.</p>`,
   },
@@ -124,7 +124,8 @@ export const HELP_SECTIONS = [
   {
     id: 'dmx', title: 'DMX setup',
     html: `
-      <p><b>USB (DMXking ultraDMX Micro / ultraDMX Pro, Enttec DMX USB Pro):</b> plug it in, then go to <b>Settings → DMX output</b>, choose <i>USB</i>, and pick your interface. The list shows the device's name (for example <i>DMXking ultraDMX MAX</i> or <i>Enttec DMX USB Pro</i>) with its port, and ★ marks the likely ones. Once connected, the top bar shows the device's name too; hover over it to see the port. Windows needs the FTDI VCP driver from DMXking or Enttec.</p>
+      <p><b>USB (DMXking ultraDMX Micro / ultraDMX Pro, Enttec DMX USB Pro):</b> plug it in, then go to <b>Settings → DMX output</b>, choose <i>USB</i>, and pick your interface. The list shows the device's name (for example <i>DMXking ultraDMX MAX</i> or <i>Enttec DMX USB Pro</i>) with its port, and ★ marks the likely ones. Once connected, the top bar shows the device's name too; hover over it to see the port.</p>
+      <p><b>The DMX status at the top</b> is green when DMX is going out and red when it isn't (for example the interface is unplugged). Click it to see the USB interfaces plugged in right now, pick one, <b>Rescan</b>, <b>Connect / Reconnect</b> or <b>Disconnect</b>. If the interface is unplugged during a show, StageQ reconnects by itself when it's plugged back in, even if it comes back on a different port. Windows needs the FTDI VCP driver from DMXking or Enttec.</p>
       <p><b>Network (DMXking eDMX nodes, consoles, visualisers):</b> choose <i>Art-Net</i> or <i>sACN</i>. Enter the node's IP for unicast (best), or leave the broadcast address. Art-Net universes start at 0 and sACN at 1.</p>
       <p>StageQ refreshes DMX at a steady rate even when nothing is changing. The <b>DMX monitor</b> in Settings shows all 512 channels live, which helps when you're checking addresses.</p>`,
   },

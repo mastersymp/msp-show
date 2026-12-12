@@ -4,7 +4,7 @@
 
 const dgram = require('dgram');
 const crypto = require('crypto');
-const { friendlyPortName, macUsbInfo, matchUsb } = require('./usb-names');
+const { friendlyPortName, macUsbInfo, matchUsb, portKey } = require('./usb-names');
 
 // ---------- Packet builders (pure, unit-tested) ----------
 
@@ -160,12 +160,16 @@ class DmxOutputManager {
     this.rateHz = 40;
     this.timer = null;
     this.framesSent = 0;
+    this.lastError = null; // why the last connect failed, kept until the next good connect
+    this.manualOff = false; // the person pressed Disconnect: don't reconnect by ourselves
+    this.watchTimer = null;
+    this.reconnecting = false;
   }
 
-  static async listSerialPorts() {
+  static async listSerialPorts({ names = true } = {}) {
     try {
       const { SerialPort } = require('serialport');
-      const [ports, usb] = await Promise.all([SerialPort.list(), macUsbInfo()]);
+      const [ports, usb] = await Promise.all([SerialPort.list(), names ? macUsbInfo() : []]);
       return ports.map((p) => ({
         path: p.path,
         name: friendlyPortName(p, matchUsb(p, usb)),
@@ -183,12 +187,22 @@ class DmxOutputManager {
   async configure(config) {
     this.stopDriver();
     this.config = { ...config };
+    this.manualOff = false;
+    this.lastError = null;
     const { type } = config;
     try {
-      this.deviceName = '';
+      this.deviceName = config.deviceName || '';
       if (type === 'enttec') {
-        this.driver = new EnttecProDriver(config.serialPath);
-        DmxOutputManager.listSerialPorts().then((ports) => { const p = ports.find((x) => x.path === config.serialPath); this.deviceName = p ? p.name : ''; }).catch(() => {});
+        if (!config.serialPath) throw new Error('No USB interface chosen');
+        // A USB interface that was unplugged and plugged back in can come back on a new port name:
+        // look for the same device (serial number / name) if its old port has gone.
+        const ports = await DmxOutputManager.listSerialPorts();
+        let p = ports.find((x) => x.path === config.serialPath);
+        if (!p) p = DmxOutputManager.findSameDevice(ports, config);
+        if (!p) throw new Error('Not connected');
+        this.config.serialPath = p.path;
+        if (p.name) this.deviceName = p.name;
+        this.driver = new EnttecProDriver(p.path);
       }
       else if (type === 'artnet') this.driver = new ArtNetDriver(config.host, Number(config.universe) || 0);
       else if (type === 'sacn') this.driver = new SacnDriver(Number(config.universe) || 1, config.host || undefined);
@@ -198,7 +212,8 @@ class DmxOutputManager {
       const msg = e && e.message ? e.message : String(e);
       if (this.driver) { try { this.driver.close(); } catch { /* ignore */ } }
       this.driver = null;
-      return this.status(msg);
+      this.lastError = /no such file|cannot open|not found|ENOENT/i.test(msg) ? 'Not connected' : msg;
+      return this.status();
     }
     this.rateHz = Math.max(1, Math.min(44, Number(config.rateHz) || 40));
     this.timer = setInterval(() => this.tick(), Math.round(1000 / this.rateHz));
@@ -228,11 +243,60 @@ class DmxOutputManager {
     this.driver = null;
   }
 
-  status(error) {
+  // Same physical interface on a different port: match serial number, else the only port with its name.
+  static findSameDevice(ports, config) {
+    const key = portKey(config.serialPath);
+    const bySerial = config.serialNumber && ports.find((x) => x.serialNumber && x.serialNumber === config.serialNumber);
+    if (bySerial) return bySerial;
+    const byKey = key && ports.find((x) => portKey(x.path) === key);
+    if (byKey) return byKey;
+    const named = config.deviceName ? ports.filter((x) => x.name === config.deviceName) : [];
+    return named.length === 1 ? named[0] : null;
+  }
+
+  // Stop sending until the person connects again (or picks another interface).
+  disconnect() {
+    this.stopDriver();
+    this.manualOff = true;
+    this.lastError = 'Disconnected';
+    return this.status();
+  }
+
+  // Every few seconds: notice a USB interface that went away (macOS doesn't always say), and
+  // reconnect by itself when it comes back.
+  startWatch(onChange, everyMs = 3000) {
+    if (this.watchTimer) return;
+    this.watchTimer = setInterval(() => this.watchOnce(onChange).catch(() => {}), everyMs);
+  }
+  stopWatch() { if (this.watchTimer) clearInterval(this.watchTimer); this.watchTimer = null; }
+  async watchOnce(onChange) {
+    if (this.config.type !== 'enttec' || this.reconnecting) return;
+    const st = this.status();
+    if (st.connected) {
+      const ports = await DmxOutputManager.listSerialPorts({ names: false });
+      if (!ports.some((x) => x.path === this.config.serialPath) && this.driver) {
+        this.driver.error = 'Device disconnected';
+        if (onChange) onChange(this.status());
+      }
+      return;
+    }
+    if (this.manualOff || !this.config.serialPath) return;
+    const ports = await DmxOutputManager.listSerialPorts({ names: false });
+    if (!ports.some((x) => x.path === this.config.serialPath) && !DmxOutputManager.findSameDevice(ports, this.config)) return;
+    this.reconnecting = true;
+    try {
+      const res = await this.configure(this.config);
+      if (onChange) onChange(res);
+    } finally { this.reconnecting = false; }
+  }
+
+  status() {
+    const driverErr = this.driver && this.driver.error;
     return {
       type: this.config.type,
-      connected: !!this.driver && !(this.driver && this.driver.error),
-      error: error || (this.driver && this.driver.error) || null,
+      connected: !!this.driver && !driverErr,
+      error: driverErr || (this.driver ? null : this.lastError) || null,
+      manualOff: this.manualOff,
       framesSent: this.framesSent,
       deviceName: this.deviceName || '',
       config: this.config,

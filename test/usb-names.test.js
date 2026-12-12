@@ -23,7 +23,7 @@ const IOREG = `+-o ultraDMX MAX@01100000  <class IOUSBHostDevice, id 0x100000abc
 test('reads USB device names from ioreg', () => {
   const d = parseIoreg(IOREG);
   assert.equal(d.length, 2);
-  assert.deepEqual(d[0], { product: 'ultraDMX MAX', vendor: 'DMXking.com', serial: '001A19380D36', vendorId: '1fc9', productId: '0094' });
+  assert.deepEqual(d[0], { product: 'ultraDMX MAX', vendor: 'DMXking.com', serial: '001A19380D36', vendorId: '1fc9', productId: '0094', ports: [] });
 });
 
 test('a usbmodem port gets its device name instead of the port id', () => {
@@ -39,4 +39,24 @@ test('names without OS details', () => {
   assert.equal(friendlyPortName({ path: '/dev/cu.usbserial-A2', manufacturer: 'FTDI', vendorId: '0403', productId: '6001' }), 'FTDI USB-DMX interface');
   assert.equal(friendlyPortName({ path: 'COM3', friendlyName: 'USB Serial Device (COM3)' }), 'USB Serial Device');
   assert.equal(friendlyPortName({ path: '/dev/cu.Bluetooth' }), '');
+});
+
+test('matches a port to its USB device through the serial port listed under it', () => {
+  const out = `+-o Widget@01100000  <class IOUSBHostDevice>
+    {
+      "idProduct" = 1
+      "USB Product Name" = "ultraDMX MAX"
+      "USB Vendor Name" = "DMXking.com"
+      "idVendor" = 4660
+    }
+    +-o IOSerialBSDClient  <class IOSerialBSDClient>
+        {
+          "IOCalloutDevice" = "/dev/cu.usbmodemXYZ1"
+          "IODialinDevice" = "/dev/tty.usbmodemXYZ1"
+        }
+`;
+  const devs = parseIoreg(out);
+  assert.deepEqual(devs[0].ports, ['usbmodemXYZ1']);
+  const port = { path: '/dev/tty.usbmodemXYZ1' };
+  assert.equal(friendlyPortName(port, matchUsb(port, devs)), 'DMXking ultraDMX MAX');
 });
