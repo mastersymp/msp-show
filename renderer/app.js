@@ -410,6 +410,7 @@ async function startCue(c, fromPos) {
     if (existing) audio.stop(existing, 0);
     const from = fromPos != null ? fromPos : (c.startAt || 0);
     const run = audio.start(c, entry, from, onRunEnded);
+    S.runs.delete(c.id); // re-insert so the newest run is last ("stop the last cue")
     S.runs.set(c.id, run);
     if ((c.events || []).length) {
       S.lightSource = { type: 'timeline', cueId: c.id, base: Float32Array.from(S.look) };
@@ -447,6 +448,27 @@ function onRunEnded(run, why) {
   renderCueList();
   const c = cueById(run.cueId);
   if (why === 'ended' && c && c.follow === 'follow') fireNext(c);
+}
+
+// Stop one cue: its audio fades out (stop fade from Settings) and any wait it has is cancelled.
+function stopCue(c) {
+  if (!c) return false;
+  const run = S.runs.get(c.id);
+  const waiting = waitLeft(c.id, 'pre') != null || waitLeft(c.id, 'post') != null || waitLeft(c.id, 'fade') != null;
+  for (const k of ['pre', 'post', 'fade']) cancelWait(c.id, k);
+  if (run) audio.stop(run, Math.max(0, Number(S.show.settings.stopFade) || 0));
+  if (run || waiting) { toast(`Stopped ${c.number ? `${c.number} ` : ''}${c.name}`); renderCueListStatus(); return true; }
+  return false;
+}
+// The shortcut: stop the selected (standby) cue if it's playing, otherwise the cue started most recently.
+function stopOneCue() {
+  const sel = selectedCue();
+  if (sel && (S.runs.has(sel.id) || waitLeft(sel.id, 'pre') != null)) return stopCue(sel);
+  const ids = [...S.runs.keys()];
+  const last = ids.length ? cueById(ids[ids.length - 1]) : null;
+  if (last) return stopCue(last);
+  toast('Nothing is playing');
+  return false;
 }
 
 function stopAll(fade) {
@@ -836,7 +858,7 @@ function renderCueList() {
       <td class="c-type">${typeLabel}</td>
       <td class="c-dur">${cueDuration(c)}</td>
       <td class="c-follow">${c.preWait > 0 ? `<span class="muted small" title="Pre-wait">⏱${c.preWait}s</span> ` : ''}${{ none: '', continue: '↓ with next', follow: '↓ after' }[c.follow || 'none']}${c.follow && c.follow !== 'none' && c.postWait > 0 ? ` +${c.postWait}s` : ''}</td>
-      <td class="c-state"><div class="prog"><div class="bar"></div><span class="ptxt"></span></div></td>
+      <td class="c-state"><div class="cstate"><div class="prog"><div class="bar"></div><span class="ptxt"></span></div><button class="cstop" data-stop="${c.id}" title="Stop this cue (${esc(keymap.stopCue && keymap.stopCue[0] ? formatCombo(keymap.stopCue[0], IS_MAC) : '')})">■</button></div></td>
     </tr>`;
   }).join('');
   $('#drop-hint').style.display = cues().length ? 'none' : 'block';
@@ -853,6 +875,7 @@ function renderCueListStatus() {
     const run = S.runs.get(id);
     const bar = $('.bar', tr), txt = $('.ptxt', tr);
     tr.classList.toggle('running', !!run);
+    tr.classList.toggle('waiting', !run && (waitLeft(id, 'pre') != null || waitLeft(id, 'post') != null));
     tr.classList.toggle('flash', flashing.has(id));
     if (run) {
       const pos = audio.position(run);
@@ -2066,7 +2089,7 @@ function renderAll() {
 
 // Things a MIDI note / CC / program change can do (besides live buttons and cues).
 const MIDI_ACTIONS = [
-  ['go', 'GO'], ['panic', 'Panic'], ['pause', 'Pause / resume all audio'], ['stopAll', 'Fade out all audio'],
+  ['go', 'GO'], ['panic', 'Panic'], ['pause', 'Pause / resume all audio'], ['stopAll', 'Fade out all audio'], ['stopCue', 'Stop one cue (selected, or the last started)'],
   ['blackout', 'Blackout on / off'], ['house', 'House lights on / off'], ['standbyUp', 'Move standby up'],
   ['standbyDown', 'Move standby down'], ['tapTempo', 'Tap tempo'], ['releaseLive', 'Release all live buttons'], ['backToShow', 'Back to show'],
   ['sandbox', 'Sandbox on / off'], ['gm', 'Grand master (CC fader)'], ['liveMaster', 'Live master (CC fader)'],
@@ -2478,6 +2501,7 @@ function runAction(id, e) {
     case 'panic': if (document.activeElement) document.activeElement.blur(); panic(); return true;
     case 'pause': togglePauseAll(); return true;
     case 'stopAll': stopAll(S.show.settings.stopFade); return true;
+    case 'stopCue': stopOneCue(); return true;
     case 'blackout': setBlackout(!S.blackout); return true;
     case 'undo': undo(); return true;
     case 'redo': redo(); return true;
@@ -2693,6 +2717,8 @@ function wireEvents() {
   $('#cue-up').addEventListener('click', () => moveSelectedCue(-1));
   $('#cue-down').addEventListener('click', () => moveSelectedCue(1));
   $('#cuelist tbody').addEventListener('mousedown', (e) => {
+    const stopBtn = e.target.closest('.cstop');
+    if (stopBtn) { e.stopPropagation(); e.preventDefault(); stopCue(cueById(stopBtn.dataset.stop)); return; }
     const tr = e.target.closest('tr[data-id]');
     if (!tr) return;
     S.focus = 'cues';
@@ -2711,6 +2737,7 @@ function wireEvents() {
   window.addEventListener('blur', closeMenu);
   window.addEventListener('resize', closeMenu);
   $('#cuelist tbody').addEventListener('dblclick', (e) => {
+    if (e.target.closest('.cstop')) return;
     const tr = e.target.closest('tr[data-id]');
     if (tr) { const c = cueById(tr.dataset.id); if (c) fireCue(c); }
   });
@@ -3813,4 +3840,4 @@ function feedLtc(startSec, durSec) {
   if (!chase.reader) chase.reader = new LtcReader(onChaseFrame);
   chase.reader.push(renderLtc({ startFrames: Math.round(startSec * rateInfo(rate).real), durationSec: durSec, sampleRate: 48000, rate }));
 }
-window.__msp = { S, backToShow, importFixtureText, renderPatch, StageView, get stageDual() { return stageDual; }, get fxDual() { return fxDual; }, get liveDual() { return liveDual; }, aimScene, aimLive, scenePanTilt, renderStageProps, renderSceneEditor, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
+window.__msp = { S, stopCue, stopOneCue, backToShow, importFixtureText, renderPatch, StageView, get stageDual() { return stageDual; }, get fxDual() { return fxDual; }, get liveDual() { return liveDual; }, aimScene, aimLive, scenePanTilt, renderStageProps, renderSceneEditor, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };

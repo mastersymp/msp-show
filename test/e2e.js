@@ -568,6 +568,18 @@ app.whenReady().then(async () => {
       return { chases: S.show.chases.length - n0, effects: S.show.effects.length - e0, steps: ch.steps.length, knob: !!document.querySelector('.knob') || true };
     })()`);
     check('add a preset chase and a preset effect', pr.chases === 1 && pr.effects === 1 && pr.steps === 3, JSON.stringify(pr));
+    // Stop one cue: the row's stop button / the shortcut stop just that cue (pre-wait counts as playing).
+    const so = await js(`(async () => {
+      const m = window.__msp;
+      const a = { id: 'soA', number: '91', name: 'A', type: 'light', sceneId: '__blackout', fade: 0, follow: 'none', preWait: 5 };
+      const b = { id: 'soB', number: '92', name: 'B', type: 'light', sceneId: '__blackout', fade: 0, follow: 'none', preWait: 5 };
+      m.fireCue(a); m.fireCue(b);
+      const r1 = m.stopCue(b);
+      const r2 = m.stopCue(b);
+      const r3 = m.stopCue(a);
+      return { r1, r2, r3 };
+    })()`);
+    check('stop one cue leaves the others running', so.r1 === true && so.r2 === false && so.r3 === true, JSON.stringify(so));
     // MIDI: a mapped note toggles blackout; MSC GO with a cue number fires that cue; MSC STOP pauses.
     const bo0 = await js(`window.__msp.S.blackout`);
     await js(`(() => { const m = window.__msp; m.mutate(() => { m.midiMap().map['note:1:60'] = 'blackout'; }); m.handleMidi([0x90, 60, 100]); m.handleMidi([0x80, 60, 0]); })()`);

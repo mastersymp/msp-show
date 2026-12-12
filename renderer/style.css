@@ -96,7 +96,12 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--row); }
 #cuelist tr.missing .c-name { color: var(--danger); }
 .c-sb { width: 18px; color: var(--acc); } .c-num { width: 46px; font-weight: 600; } .c-type { width: 54px; color: var(--muted); }
 .c-dur { width: 80px; font-variant-numeric: tabular-nums; color: var(--muted); } .c-follow { width: 90px; color: var(--muted); font-size: 11px; }
-.c-state { width: 170px; }
+.c-state { width: 196px; }
+.cstate { display: flex; align-items: center; gap: 6px; }
+.cstate .prog { flex: 1; }
+.cstop { visibility: hidden; padding: 0 7px; height: 20px; line-height: 18px; font-size: 11px; color: var(--danger); border-color: color-mix(in srgb, var(--danger) 50%, var(--line)); }
+tr.running .cstop, tr.waiting .cstop { visibility: visible; }
+.cstop:hover { background: var(--danger); color: #fff; }
 tr.t-light .c-type { color: var(--ch); } tr.t-stop .c-type { color: var(--danger); } tr.t-audio .c-type { color: var(--num); }
 .prog { position: relative; height: 18px; background: var(--panel2); border-radius: 3px; overflow: hidden; }
 .prog .bar { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--msp-gradient); opacity: .75; }
