@@ -361,7 +361,7 @@ app.whenReady().then(async () => {
     // Moving heads: the position pad and dragging on the 2D preview write Pan / Tilt into the scene.
     const pad = await js(`(async () => {
       const m = window.__msp, S = m.S;
-      m.mutate(() => { S.show.scenes.push({ id: 'aim', name: 'Aim', color: '#ffffff', values: { fx3: { 2: 255, 3: 255, 4: 255, 5: 255 } } }); });
+      m.mutate(() => { S.show.scenes.push({ id: 'aim', name: 'Aim', color: '#ffffff', values: { fx3: { 2: 255, 3: 255, 4: 120, 5: 0 } } }); });
       S.looksMode = 'scenes'; S.selectedSceneId = 'aim';
       document.querySelector('#tabs button[data-tab="scenes"]').click();
       m.renderSceneEditor();
@@ -417,10 +417,14 @@ app.whenReady().then(async () => {
       const pt = m.scenePanTilt(S.show.scenes.find((x) => x.id === 'aim'), fx);
       const hit = aim.beamHit(aim.fixturePos(fx, S.show.stage), aim.beamDir(fx, S.show.stage, pt), S.show.stage);
       const out = { items: v3.items.size, fixtures: S.show.fixtures.length, got: hit.point.map((v) => Math.round(v * 100) / 100), err: Math.hypot(hit.point[0] + 2, hit.point[1], hit.point[2] - 5) };
+      // the backdrop picks up the colour of the lights (spill), like "Light the set" in 2D
+      const sp = it.spill;
+      out.spill = sp.visible ? [sp.material.color.r, sp.material.color.g, sp.material.color.b].map((v) => Math.round(v * 100) / 100) : null;
       document.querySelector('#fx-stage-wrap .view-toggle button[data-m="2d"]').click();
       return out;
     })()`);
     check('3D view draws the rig and dragging a mover target aims it', !aim3d.failed && aim3d.items === aim3d.fixtures && aim3d.err < 0.3, JSON.stringify(aim3d));
+    check('3D backdrop takes the colour of the light on it', !!aim3d.spill && aim3d.spill[0] > 0.05 && aim3d.spill[0] > aim3d.spill[2] * 1.5, JSON.stringify(aim3d.spill));
     // Live page: drag a mover to aim it by hand; it goes out on DMX and Release all hands it back.
     const live = await js(`(async () => {
       const m = window.__msp, S = m.S;
