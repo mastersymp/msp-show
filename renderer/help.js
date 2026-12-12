@@ -163,6 +163,13 @@ export const HELP_SECTIONS = [
       </ul>`,
   },
   {
+    id: 'bugs', title: 'Report a bug',
+    html: `
+      <p>Something went wrong? Use <b>Help → Report a Bug…</b> (or the button below). Describe what happened and what you were doing, and StageQ adds the version, your computer type, the DMX status and the recent log. You see exactly what will be sent, and nothing goes until you press <b>Send report</b>. Add your email or phone only if you'd like a reply. It needs an internet connection.</p>
+      <p><button class="primary" data-act="report-bug">Report a bug…</button></p>
+      <p><b>The log</b> is a small file kept on this computer only. It notes errors, crashes, the window not responding, DMX interfaces connecting and dropping, and updates. It doesn't contain your show. Open it with <b>Help → Show Log File</b>.</p>`,
+  },
+  {
     id: 'support', title: 'Support StageQ',
     html: `
       <p>MSP StageQ is free. If it helps your shows, you can support its development with a PayPal donation. Any amount is appreciated.</p>

@@ -427,3 +427,15 @@ canvas.stage3d:active { cursor: grabbing; }
 /* in-app update progress */
 .upd-prog { flex: 1; max-width: 320px; height: 8px; border-radius: 4px; background: rgba(0,0,0,.15); overflow: hidden; margin-left: 10px; }
 #upd-fill { height: 100%; width: 0; background: var(--msp-gradient, var(--acc)); transition: width .15s; }
+
+/* Report a bug */
+#bug-dlg { position: fixed; inset: 0; z-index: 55; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; padding: 30px; }
+#bug-dlg.hidden { display: none; }
+#bug-dlg .bug-card { width: min(720px, 100%); max-height: 100%; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.35); }
+#bug-dlg h2 { margin: 0; }
+#bug-dlg p { margin: 0; }
+#bug-dlg .bug-lbl { display: flex; flex-direction: column; gap: 6px; text-align: left; align-items: stretch; }
+#bug-dlg textarea { width: 100%; resize: vertical; font: inherit; }
+#bug-dlg .bug-inc { display: flex; gap: 8px; align-items: center; }
+#bug-preview { margin: 0; max-height: 220px; overflow: auto; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: 11px/1.45 'IBM Plex Mono', monospace; white-space: pre-wrap; word-break: break-word; }
+#bug-dlg .bug-acts { display: flex; gap: 8px; align-items: center; }

@@ -1,10 +1,30 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, Menu, session, shell, net, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, session, shell, net, powerSaveBlocker, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const { DmxOutputManager } = require('./src/dmx-output');
 const updater = require('./src/updater');
 const peakCache = require('./src/peak-cache');
+const { Logger } = require('./src/logger');
+const bugReport = require('./src/bug-report');
+const os = require('os');
+
+// Log file on this computer only (see src/logger.js). Made on first use, after userData is set.
+let logger = null;
+const log = (level, area, msg) => { if (!logger) logger = new Logger(path.join(app.getPath('userData'), 'logs')); return logger.write(level, area, msg); };
+process.on('uncaughtException', (err) => { log('error', 'crash', (err && err.stack) || err); console.error(err); });
+process.on('unhandledRejection', (err) => { log('error', 'main', `unhandled: ${(err && err.stack) || err}`); });
+function osName() {
+  const r = os.release();
+  if (process.platform === 'darwin') return `macOS (Darwin ${r})`;
+  if (process.platform === 'win32') return `Windows ${r}`;
+  return `${process.platform} ${r}`;
+}
+function dmxLogLine(st) {
+  if (!st || !st.type || st.type === 'none') return 'off';
+  const name = st.deviceName || (st.config && (st.config.serialPath || st.config.host)) || st.type;
+  return st.connected ? `${name} connected` : `${name} not connected${st.error ? ` (${st.error})` : ''}`;
+}
 
 const dmx = new DmxOutputManager();
 let win = null;
@@ -28,6 +48,10 @@ function createWindow() {
     },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.webContents.on('render-process-gone', (_e, d) => log('error', 'crash', `window stopped: ${d.reason} (exit ${d.exitCode})`));
+  win.on('unresponsive', () => log('warn', 'app', 'window not responding'));
+  win.on('responsive', () => log('info', 'app', 'window responding again'));
+  win.webContents.on('console-message', (e) => { if (e && e.level === 'error') log('error', 'window', e.message); });
   win.on('close', (e) => {
     // Let the renderer warn about unsaved changes.
     if (win && !win.__forceClose) {
@@ -91,6 +115,8 @@ function buildMenu() {
         { type: 'separator' },
         { label: 'Check for Updates…', click: () => sendMenu('check-updates') },
         { label: 'MSP StageQ on GitHub', click: () => shell.openExternal('https://github.com/mastersymp/msp-stage-q') },
+        { label: 'Report a Bug…', click: () => sendMenu('report-bug') },
+        { label: 'Show Log File', click: () => { if (!logger) log('info', 'app', 'log opened'); shell.showItemInFolder(logger.file); } },
         { label: 'Support StageQ…', click: () => sendMenu('support') },
       ],
     },
@@ -179,13 +205,61 @@ function keepRunning(on) {
 }
 ipcMain.handle('dmx:configure', async (_e, config) => {
   const res = await dmx.configure(config);
+  log(res.connected || res.type === 'none' ? 'info' : 'warn', 'dmx', dmxLogLine(res));
   keepRunning(!!config && config.type && config.type !== 'none');
   return res;
 });
 ipcMain.handle('dmx:status', () => dmx.status());
-ipcMain.handle('dmx:disconnect', () => dmx.disconnect());
+ipcMain.handle('dmx:disconnect', () => { log('info', 'dmx', 'disconnected by hand'); return dmx.disconnect(); });
 // Notice a USB interface being unplugged / plugged back in, and reconnect by itself.
-dmx.startWatch((st) => { if (win && !win.isDestroyed()) win.webContents.send('dmx:status-changed', st); });
+dmx.startWatch((st) => {
+  log(st.connected ? 'info' : 'warn', 'dmx', st.connected ? `${dmxLogLine(st)} (reconnected)` : dmxLogLine(st));
+  if (win && !win.isDestroyed()) win.webContents.send('dmx:status-changed', st);
+});
+
+// ---------- Log + bug reports ----------
+ipcMain.on('log:write', (_e, level, area, msg) => {
+  if (!['info', 'warn', 'error'].includes(level)) return;
+  log(level, `window ${String(area || '').slice(0, 20)}`.trim(), String(msg || '').slice(0, 2000));
+});
+ipcMain.handle('log:path', () => { log('info', 'app', 'log opened'); return logger.file; });
+ipcMain.handle('log:reveal', () => { if (!logger) log('info', 'app', 'log opened'); shell.showItemInFolder(logger.file); });
+function bugInfo(dmxText) { return { version: app.getVersion(), os: osName(), arch: process.arch, dmx: dmxText || dmxLogLine(dmx.status()) }; }
+// Where reports go: MSP's Google Apps Script web app. While developing / testing (not packaged),
+// MSP_BUG_URL can point at a local test server.
+function bugUrl() {
+  const dev = !app.isPackaged && process.env.MSP_BUG_URL;
+  const url = dev || bugReport.BUG_REPORT_URL;
+  return bugReport.isAllowedUrl(url, { allowLocal: !!dev }) ? url : '';
+}
+// A random id for this computer, so the inbox can limit how many reports one computer sends.
+function installId() {
+  const f = path.join(app.getPath('userData'), 'install-id');
+  try { return require('fs').readFileSync(f, 'utf8').trim(); } catch { /* new */ }
+  const id = require('crypto').randomBytes(8).toString('hex');
+  try { require('fs').writeFileSync(f, id); } catch { /* ignore */ }
+  return id;
+}
+ipcMain.handle('bug:preview', (_e, { what, includeLog, dmx: dmxText, contact } = {}) => {
+  if (!logger) log('info', 'app', 'bug report opened');
+  return { text: bugReport.buildReport({ what, contact, info: bugInfo(dmxText), logLines: logger.tail(80), includeLog: includeLog !== false }), canSend: !!bugUrl() };
+});
+// Sends the report the person has just looked at. Only when they press Send.
+let lastBugSend = 0;
+ipcMain.handle('bug:send', async (_e, { what, includeLog, dmx: dmxText, contact } = {}) => {
+  const url = bugUrl();
+  if (!url) return { ok: false, error: 'Sending reports isn\'t set up in this version yet.' };
+  if (Date.now() - lastBugSend < 15000) return { ok: false, error: 'Just sent one. Wait a few seconds before sending another.' };
+  lastBugSend = Date.now();
+  if (!logger) log('info', 'app', 'bug report opened');
+  const info = bugInfo(dmxText);
+  const report = bugReport.buildReport({ what, contact, info, logLines: logger.tail(80), includeLog: includeLog !== false });
+  const res = await bugReport.sendReport(net.fetch, url, bugReport.payload({ report, what, contact, info, install: installId() }));
+  log(res.ok ? 'info' : 'warn', 'app', res.ok ? 'bug report sent' : `bug report not sent: ${res.error}`);
+  if (!res.ok) lastBugSend = 0;
+  return res;
+});
+ipcMain.handle('bug:copy', (_e, report) => { clipboard.writeText(String(report || '')); return true; });
 ipcMain.on('dmx:frame', (_e, data) => dmx.setFrame(data));
 
 ipcMain.handle('shell:reveal', (_e, p) => shell.showItemInFolder(p));
@@ -253,11 +327,13 @@ ipcMain.handle('update:install', async (e) => {
       net, currentVersion: app.getVersion(), exePath: app.getPath('exe'), isPackaged: app.isPackaged, isNewer: updater.isNewer,
       onProgress: (p) => { try { e.sender.send('update:progress', p); } catch { /* */ } },
     });
+    log('info', 'update', `installing ${u.version} (from ${app.getVersion()})`);
     u.start();
     setTimeout(() => { if (win) win.__forceClose = true; app.quit(); }, 400);
     return { ok: true, version: u.version };
   } catch (err) {
     updating = false;
+    log('error', 'update', `install failed: ${(err && err.message) || err}`);
     return { error: String((err && err.message) || err) };
   }
 });
@@ -272,6 +348,8 @@ ipcMain.handle('show:read', async (_e, p) => {
 const ALLOWED_PERMISSIONS = new Set(['media', 'speaker-selection', 'midi', 'midiSysex']);
 
 app.whenReady().then(() => {
+  log('info', 'app', `MSP StageQ ${app.getVersion()} started on ${osName()} ${process.arch}, Electron ${process.versions.electron}`);
+  app.on('child-process-gone', (_e, d) => { if (d.reason !== 'clean-exit') log('error', 'crash', `${d.type} process stopped: ${d.reason}`); });
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
     cb(ALLOWED_PERMISSIONS.has(permission));
   });

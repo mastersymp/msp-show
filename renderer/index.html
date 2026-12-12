@@ -222,6 +222,27 @@
     </section>
   </main>
 
+  <div id="bug-dlg" class="hidden">
+    <div class="bug-card">
+      <h2>Report a bug</h2>
+      <p class="muted small">This sends the details below to MSP. Nothing is sent until you press Send, and you can see exactly what goes.</p>
+      <label class="bug-lbl">What happened, and what were you doing?
+        <textarea id="bug-what" rows="4" placeholder="For example: I pressed GO on cue 4 and the lights didn't change. The ultraDMX was plugged in."></textarea></label>
+      <label class="bug-lbl">Your email or phone (optional, if you'd like a reply)
+        <input id="bug-contact" maxlength="200" placeholder="Leave blank to stay anonymous" /></label>
+      <label class="bug-inc"><input type="checkbox" id="bug-log" checked /> Include the recent log (errors, DMX connects and drops, updates; no show content)</label>
+      <div class="muted small">The report will contain:</div>
+      <pre id="bug-preview"></pre>
+      <div class="bug-acts">
+        <button id="bug-send" class="primary">Send report</button>
+        <button id="bug-copy">Copy report</button>
+        <button id="bug-reveal" class="link">Show log file</button>
+        <div class="spacer"></div>
+        <button id="bug-close">Cancel</button>
+      </div>
+      <p id="bug-msg" class="muted small"></p>
+    </div>
+  </div>
   <div id="help" class="hidden">
     <div class="help-card">
       <div class="help-head">
