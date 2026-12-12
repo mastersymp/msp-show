@@ -574,6 +574,19 @@ app.whenReady().then(async () => {
       return { dot, text, menuOpen, hasRescan, hasConnect, closed: menu.classList.contains('hidden') };
     })()`);
     check('unplugged USB interface shows red with its name; clicking it opens rescan / connect', /err/.test(dm.dot) && /^DMXking ultraDMX MAX: not connected/.test(dm.text) && dm.menuOpen && dm.hasRescan && dm.hasConnect && dm.closed, JSON.stringify(dm));
+    // GO protection is set in seconds.
+    const gg = await js(`(async () => {
+      document.querySelector('#tabs button[data-tab="settings"]').click();
+      await new Promise((r) => setTimeout(r, 600));
+      const f = document.querySelector('#pref-goGuardMs'), unit = f.nextSibling.textContent.trim(), shown = f.value;
+      document.querySelector('#pref-goGuard').checked = true;
+      f.value = '0.75'; f.dispatchEvent(new Event('change', { bubbles: true }));
+      const ms = window.__msp.prefs.goGuardMs;
+      f.value = String(Number(shown)); f.dispatchEvent(new Event('change', { bubbles: true }));
+      document.querySelector('#tabs button[data-tab="show"]').click();
+      return { unit, shown, ms };
+    })()`);
+    check('GO protection is shown and set in seconds', gg.unit === 's' && Number(gg.shown) < 10 && gg.ms === 750, JSON.stringify(gg));
     // Presets: add a chase preset (it makes its scenes) and an effect preset.
     const pr = await js(`(async () => {
       const S = window.__msp.S; const n0 = S.show.chases.length, e0 = S.show.effects.length;

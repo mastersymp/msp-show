@@ -2030,7 +2030,7 @@ async function renderSettings() {
     ${sec('live', 'Live show', `
       <div class="grid col">
         <label><input type="checkbox" id="pref-goGuard" ${P.goGuardMs > 0 ? 'checked' : ''}/> GO protection: ignore a second GO within
-          <input id="pref-goGuardMs" type="number" min="100" max="2000" step="50" value="${P.goGuardMs || 400}" class="num" /> ms</label>
+          <input id="pref-goGuardMs" type="number" min="0.1" max="5" step="0.05" value="${(P.goGuardMs || 400) / 1000}" class="num" /> s</label>
         <label><input type="checkbox" id="pref-panicLights" ${P.panicLights !== false ? 'checked' : ''}/> Panic (Esc) also blacks out the lights</label>
         <label><input type="checkbox" id="pref-confirmQuit" ${P.confirmQuit ? 'checked' : ''}/> Ask before quitting while audio is playing</label>
         <label><input type="checkbox" id="pref-followPlayhead" ${P.followPlayhead ? 'checked' : ''}/> Timeline follows the playhead</label>
@@ -3292,8 +3292,8 @@ function wireEvents() {
     else if (t.id === 'midi-learn-action') { if (midi.learn) { midi.learn = t.value; } }
     else if (t.id && t.id.startsWith('pref-')) {
       const k = t.id.slice(5);
-      if (k === 'goGuard') prefs.goGuardMs = t.checked ? Math.max(100, Number($('#pref-goGuardMs').value) || 400) : 0;
-      else if (k === 'goGuardMs') { if ($('#pref-goGuard').checked) prefs.goGuardMs = Math.max(100, Number(t.value) || 400); }
+      if (k === 'goGuard') prefs.goGuardMs = t.checked ? Math.max(100, Math.round((Number($('#pref-goGuardMs').value) || 0.4) * 1000)) : 0;
+      else if (k === 'goGuardMs') { if ($('#pref-goGuard').checked) prefs.goGuardMs = Math.max(100, Math.round((Number(t.value) || 0.4) * 1000)); }
       else if (k === 'dmxRate') { prefs.dmxRate = Number(t.value); if (S.show.settings.output.type !== 'none') connectOutput(); }
       else prefs[k] = t.checked;
       savePrefs();
