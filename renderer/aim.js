@@ -4,6 +4,7 @@
 // World axes: x to the right (as the audience sees it), y up from the stage floor,
 // z from the back wall (0) towards the audience (stage depth = front edge).
 import { fixtureChannels } from './engine.js';
+import { trussDepthAt } from './truss.js';
 
 export const DEFAULT_SIZE = { w: 12, d: 8, h: 6 };
 export const DEFAULT_PAN = 540;
@@ -69,7 +70,17 @@ export const depthOf = (s, stage) => {
 // Fixture position in metres.
 export function fixturePos(fx, stage) {
   const s = fx.stage, S = stageSize(stage);
-  return [(s.x - 0.5) * S.w, heightFrac(s, stage) * S.h, depthOf(s, stage) * S.d];
+  const X = (s.x - 0.5) * S.w;
+  // hung on a truss: under it, at the truss's depth where it hangs
+  const t = s.truss && stage && Array.isArray(stage.trusses) ? stage.trusses.find((x) => x.id === s.truss) : null;
+  if (t) {
+    const z = trussDepthAt(t, X, stage);
+    if (z != null) {
+      if (t.type === 'tower') return [X, heightFrac(s, stage) * S.h, z + 0.25];
+      return [X, Math.max(0.2, heightFrac({ y: t.y }, stage) * S.h - 0.32), z];
+    }
+  }
+  return [X, heightFrac(s, stage) * S.h, depthOf(s, stage) * S.d];
 }
 
 // Unit vector the beam leaves in. pt = { pan, tilt } (0..1) for movers.

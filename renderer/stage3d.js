@@ -5,6 +5,7 @@
 // scroll to zoom, double-click to reset the view.
 import * as T from './vendor/three.min.js';
 import { fixtureLight, DEFAULT_STAGE } from './stage.js';
+import { trussEnds, trussCentre } from './truss.js';
 import { fixturePos, beamDir, beamHit, beamHalfAngle, stageSize, mountOf, panTiltDegrees, isMover } from './aim.js';
 
 const MAX_SPOTS = 12;   // real spotlights (the rest get a painted pool)
@@ -190,10 +191,10 @@ export class Stage3D {
   }
 
   buildFixtures(fixtures, stage) {
-    const key = fixtures.map((f) => f.stage ? `${f.id}:${f.stage.shape}:${f.name}:${mountOf(f.stage, stage)}:${f.stage.y.toFixed(3)}:${(f.stage.z ?? '').toString()}:${f.stage.x.toFixed(3)}` : '').join('|') + `|${stage.showLabels !== false}|${JSON.stringify(stage.size || {})}`;
+    const key = fixtures.map((f) => f.stage ? `${f.id}:${f.stage.shape}:${f.name}:${mountOf(f.stage, stage)}:${f.stage.y.toFixed(3)}:${(f.stage.z ?? '').toString()}:${f.stage.x.toFixed(3)}` : '').join('|') + `|${stage.showLabels !== false}|${JSON.stringify(stage.size || {})}|${JSON.stringify(stage.trusses || [])}|${stage.floor}`;
     if (key === this.fxKey) return;
     this.fxKey = key;
-    for (const o of [...this.fxGroup.children]) this.fxGroup.remove(o);
+    for (const o of [...this.fxGroup.children]) { o.traverse((m) => { if (m.userData.dispose) m.geometry.dispose(); }); this.fxGroup.remove(o); }
     for (const it of this.items.values()) it.dispose();
     this.items.clear();
     const labels = stage.showLabels !== false;
@@ -203,7 +204,10 @@ export class Stage3D {
       this.items.set(fx.id, it);
       this.fxGroup.add(it.root);
     }
-    // truss pipes over hung fixtures at the same height and depth
+    const trusses = Array.isArray(stage.trusses) ? stage.trusses : [];
+    for (const t of trusses) this.fxGroup.add(this.makeTruss(t, stage));
+    if (trusses.length) return;
+    // no trusses drawn yet: hint at pipes over hung fixtures at the same height and depth
     const rows = new Map();
     for (const fx of fixtures) {
       if (!fx.stage || mountOf(fx.stage, stage) !== 'hang') continue;
@@ -217,8 +221,61 @@ export class Stage3D {
       const len = r.x1 - r.x0 + 1.2;
       const pipe = new T.Mesh(new T.CylinderGeometry(0.045, 0.045, len, 10), this.trussMat);
       pipe.rotation.z = Math.PI / 2; pipe.position.set((r.x0 + r.x1) / 2, r.y + 0.28, r.z);
+      pipe.userData.dispose = true;
       this.fxGroup.add(pipe);
     }
+  }
+
+  // A truss piece as tubes: chords plus zig-zag lacing, like real aluminium truss.
+  makeTruss(t, stage) {
+    const g = new T.Group();
+    const mat = this.trussMat;
+    const tube = (a, b, r) => {
+      const A = new T.Vector3(...a), B = new T.Vector3(...b);
+      const len = A.distanceTo(B); if (len < 1e-4) return;
+      const m = new T.Mesh(new T.CylinderGeometry(r, r, len, 8), mat);
+      m.position.copy(A).add(B).multiplyScalar(0.5);
+      m.quaternion.setFromUnitVectors(UP, B.clone().sub(A).normalize());
+      m.userData.dispose = true;
+      g.add(m);
+    };
+    // chords of a lattice running from a to b, laid out in the plane across it
+    const lattice = (a, b, offs, chordR, laceR, step) => {
+      const A = new T.Vector3(...a), B = new T.Vector3(...b);
+      const L = A.distanceTo(B); const n = Math.max(1, Math.round(L / step));
+      const pt = (o, f) => [A.x + (B.x - A.x) * f + o[0], A.y + (B.y - A.y) * f + o[1], A.z + (B.z - A.z) * f + o[2]];
+      for (const o of offs) tube(pt(o, 0), pt(o, 1), chordR);
+      for (let i = 0; i < offs.length; i++) {
+        const o1 = offs[i], o2 = offs[(i + 1) % offs.length];
+        if (offs.length === 2 && i === 1) break;
+        for (let k = 0; k < n; k++) tube(pt(o1, k / n), pt(o2, (k + 1) / n), laceR);
+      }
+    };
+    const s = t.size || 0.3, h = s / 2;
+    if (t.type === 'circle') {
+      const c = trussCentre(t, stage), R = (t.len || 4) / 2, N = 32;
+      const pts = (dy, dr) => Array.from({ length: N + 1 }, (_, i) => { const a = (i / N) * Math.PI * 2; return [c[0] + Math.cos(a) * (R + dr), c[1] + dy, c[2] + Math.sin(a) * (R + dr)]; });
+      const rings = [pts(h, -h), pts(h, h), pts(-h, -h), pts(-h, h)];
+      for (const r of rings) for (let i = 0; i < N; i++) tube(r[i], r[i + 1], 0.025);
+      for (let i = 0; i < N; i++) { tube(rings[0][i], rings[3][i + 1], 0.012); tube(rings[1][i], rings[2][i + 1], 0.012); tube(rings[0][i], rings[1][i], 0.012); tube(rings[2][i], rings[3][i], 0.012); }
+      return g;
+    }
+    const [a, b] = trussEnds(t, stage);
+    if (t.type === 'pipe') { tube(a, b, Math.max(0.02, s / 2)); return g; }
+    if (t.type === 'tower') {
+      const sq = [[-h, 0, -h], [h, 0, -h], [h, 0, h], [-h, 0, h]];
+      lattice(a, b, sq, 0.025, 0.012, s * 1.6);
+      const base = new T.Mesh(new T.BoxGeometry(s * 3, 0.04, s * 3), this.bodyMat);
+      base.position.set(a[0], 0.02, a[2]); base.userData.dispose = true; g.add(base);
+      return g;
+    }
+    // horizontal box or triangle truss: offsets across the run (perpendicular in the floor plane + vertical)
+    const dir = new T.Vector3(b[0] - a[0], 0, b[2] - a[2]).normalize();
+    const side = new T.Vector3(-dir.z, 0, dir.x);
+    const off = (u, v) => [side.x * u, v, side.z * u];
+    const offs = t.type === 'tri' ? [off(-h, h * 0.8), off(h, h * 0.8), off(0, -h)] : [off(-h, h), off(h, h), off(h, -h), off(-h, -h)];
+    lattice(a, b, offs, 0.025, 0.012, s * 1.6);
+    return g;
   }
 
   makeFixture(fx, labels) {
@@ -567,6 +624,7 @@ export class Stage3D {
       if (!this.ray(e).ray.intersectPlane(new T.Plane(UP, -this.fxDrag.y), out)) return;
       const s = this.fxDrag.fx.stage;
       const fl = this.stage.floor ?? 0.86;
+      delete s.truss; // moved off its truss (re-hang it in the 2D view)
       if (this.fxDrag.lift) {
         // a vertical plane through the fixture, facing the camera
         const p0 = new T.Vector3(...this.fxDrag.pos);

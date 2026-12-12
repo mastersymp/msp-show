@@ -472,6 +472,30 @@ app.whenReady().then(async () => {
       return { y: fx.stage.y, pos, mount: aim.mountOf(fx.stage, S.show.stage), shown: sel ? sel.value : null };
     })()`);
     check('drag a light below the floor line to stand it on the floor', floorFx.mount === 'floor' && floorFx.pos[1] === 0 && floorFx.pos[2] > 4 && floorFx.shown === 'floor', JSON.stringify(floorFx));
+    // Trusses: add one, drag a light onto it (it hangs on it), move the truss and the light follows; undo puts it back.
+    const truss = await js(`(async () => {
+      const m = window.__msp, S = m.S;
+      const sel = document.querySelector('#stage-add-truss');
+      sel.value = 'box'; sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const t = S.show.stage.trusses[S.show.stage.trusses.length - 1];
+      const shown = document.querySelector('#stage-props h3')?.textContent || '';
+      const v = m.stageDual.v2, c = document.querySelector('#stage-canvas'), r = c.getBoundingClientRect();
+      const fx = S.show.fixtures.find((f) => f.id === 'fx1');
+      const mk = (type, x, y, el) => (el || window).dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: r.left + x, clientY: r.top + y, button: 0 }));
+      const g = v.trussScreen(t);
+      const tx = (g.a[0] + g.b[0]) / 2 + 30, ty = g.a[1];
+      mk('mousedown', fx.stage.x * r.width, fx.stage.y * r.height, c); mk('mousemove', tx, ty + 8); mk('mouseup', tx, ty + 8);
+      await new Promise((res) => setTimeout(res, 100));
+      const hung = fx.stage.truss === t.id, y0 = fx.stage.y;
+      const aim = await import('./aim.js');
+      t.z = 0.2; const zBack = aim.fixturePos(fx, S.show.stage)[2]; t.z = 0.45;
+      const g2 = v.trussScreen(t);
+      mk('mousedown', g2.a[0] + 15, g2.a[1], c); mk('mousemove', g2.a[0] + 15, g2.a[1] + 40); mk('mouseup', g2.a[0] + 15, g2.a[1] + 40);
+      await new Promise((res) => setTimeout(res, 100));
+      const moved = S.show.fixtures.find((f) => f.id === 'fx1').stage.y - y0;
+      return { shown, hung, moved, zBack, tY: t.y };
+    })()`);
+    check('add a truss, hang a light on it, and move the truss with its light', /Box truss/.test(truss.shown) && truss.hung && truss.moved > 0.02 && Math.abs(truss.zBack - 0.2 * 8) < 0.01, JSON.stringify(truss));
     // MIDI: a mapped note toggles blackout; MSC GO with a cue number fires that cue; MSC STOP pauses.
     const bo0 = await js(`window.__msp.S.blackout`);
     await js(`(() => { const m = window.__msp; m.mutate(() => { m.midiMap().map['note:1:60'] = 'blackout'; }); m.handleMidi([0x90, 60, 100]); m.handleMidi([0x80, 60, 0]); })()`);

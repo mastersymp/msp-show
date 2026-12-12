@@ -11,6 +11,7 @@ import { parseMidi, midiKey, describeMidiKey, mscForUs } from './midi.js';
 import { importFixtureFile } from './fixture-import.js';
 import { StageView, SHAPES, DEFAULT_STAGE, defaultPlacement, STAGE_GRID } from './stage.js';
 import { Stage3D } from './stage3d.js';
+import { TRUSS_TYPES, newTruss, goalpost } from './truss.js';
 import { isMover, panTiltChannels, panTiltValues, readPanTilt, aimAt, panTiltDegrees, panRange, tiltRange, stageSize, mountOf, depthOf, onFloor } from './aim.js';
 import { ACTIONS, WORKS_WHILE_TYPING, mergeKeymap, defaultKeymap, comboFromEvent, findAction, formatCombo } from './keymap.js';
 import { HELP_SECTIONS } from './help.js';
@@ -2208,7 +2209,7 @@ function loadShowData(data, filePath) {
   if (!data || data.format !== 'msp-show') { toast('Not an MSP StageQ show file', 'error'); return; }
   stopAll(0);
   const base = newShow();
-  S.show = { ...base, ...data, chases: data.chases || [], effects: data.effects || [], live: { ...base.live, ...(data.live || {}) }, stage: { ...DEFAULT_STAGE, ...(data.stage || {}) }, settings: { ...base.settings, ...data.settings, output: { ...base.settings.output, ...(data.settings?.output || {}) }, audio: { ...base.settings.audio, ...(data.settings?.audio || {}) } } };
+  S.show = { ...base, ...data, chases: data.chases || [], effects: data.effects || [], live: { ...base.live, ...(data.live || {}) }, stage: { ...DEFAULT_STAGE, ...(data.stage || {}), trusses: Array.isArray(data.stage?.trusses) ? data.stage.trusses : [] }, settings: { ...base.settings, ...data.settings, output: { ...base.settings.output, ...(data.settings?.output || {}) }, audio: { ...base.settings.audio, ...(data.settings?.audio || {}) } } };
   S.filePath = filePath || null;
   S.dirty = false;
   S.undo = []; S.redo = [];
@@ -2988,8 +2989,44 @@ function renderStage() {
   renderStageProps();
 }
 
+function selectedTruss() {
+  const id = stageView && stageView.trussSel;
+  return id ? (S.show.stage.trusses || []).find((t) => t.id === id) || null : null;
+}
+function selectTruss(id) {
+  if (!stageView) return;
+  stageView.trussSel = id;
+  if (id) { stageSelected = null; stageView.select([]); stageView.trussSel = id; if (stageDual && stageDual.mode === '3d') stageDual.set('2d'); }
+  renderStageProps();
+}
+
+function renderTrussProps(el, t) {
+  const st = S.show.stage, size = stageSize(st), fl = st.floor ?? 0.86;
+  const hung = S.show.fixtures.filter((f) => f.stage && f.stage.truss === t.id).length;
+  const height = Math.round(((fl - t.y) / fl) * size.h * 10) / 10;
+  el.innerHTML = `
+    <h3 style="margin-top:0">${esc(TRUSS_TYPES[t.type] || 'Truss')}</h3>
+    <div class="muted small">${hung ? `${hung} light${hung === 1 ? '' : 's'} hung on it (they move with it)` : 'Drag lights onto it in the 2D view to hang them on it.'}</div>
+    <div class="grid col">
+      ${t.type === 'tower' && t.under && st.trusses.some((x) => x.id === t.under) ? `
+      <label>Tower height <span class="muted">reaches up to its truss</span></label>`
+      : t.type === 'tower' ? `
+      <label>Tower height <span><input data-tp="h" type="number" min="0.5" max="25" step="0.1" value="${t.h}" class="num" /> m</span></label>`
+      : `
+      <label>${t.type === 'circle' ? 'Diameter' : 'Length'} <span><input data-tp="len" type="number" min="0.5" max="40" step="0.5" value="${t.len}" class="num" /> m</span></label>
+      <label>Height above the floor <span><input data-tp="height" type="number" min="0" max="${size.h}" step="0.1" value="${height}" class="num" /> m</span></label>`}
+      <label title="How far it is from the back wall (left) to the front edge of the stage (right)">Downstage <input data-tp="z" type="range" min="0" max="100" value="${Math.round(t.z * 100)}" /> <span>${Math.round(t.z * size.d * 10) / 10} m</span></label>
+      ${t.type === 'tower' || t.type === 'circle' ? '' : `<label title="0° runs across the stage; 90° runs from the back wall to the front">Turn <input data-tp="rot" type="range" min="-90" max="90" value="${t.rot || 0}" /> <span>${t.rot || 0}°</span></label>`}
+      ${t.type === 'pipe' ? '' : `<label>Truss size <select data-tp="size">${[[20, '20 cm'], [30, '30 cm'], [40, '40 cm'], [52, '52 cm']].map(([v, n]) => `<option value="${v}" ${Math.round((t.size || 0.3) * 100) === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`}
+    </div>
+    <div class="row" style="gap:8px;margin-top:10px"><button data-truss="dup">Duplicate</button><button data-truss="delete" class="danger">Delete truss</button></div>
+    <p class="muted small">Drag the truss in the 2D view to move it (its lights come too). Depth and turn show in the 3D view.</p>`;
+}
+
 function renderStageProps() {
   const el = $('#stage-props');
+  const tsel = !stageSelected && selectedTruss();
+  if (tsel) { renderTrussProps(el, tsel); return; }
   const fx = S.show.fixtures.find((f) => f.id === stageSelected);
   const st = S.show.stage;
   const size = stageSize(st);
@@ -3001,6 +3038,7 @@ function renderStageProps() {
         <label>Depth <span><input data-ss="d" type="number" min="2" max="40" step="0.5" value="${size.d}" class="num" /> m</span></label>
         <label>Height <span><input data-ss="h" type="number" min="2" max="25" step="0.5" value="${size.h}" class="num" /> m</span></label>
       </div>
+      <p class="muted small">${(st.trusses || []).length ? `${st.trusses.length} truss piece${st.trusses.length === 1 ? '' : 's'}. Click one to change it.` : 'Use <b>Add truss</b> to build your rig: box or triangle truss, pipes, towers, circles or a goalpost.'}</p>
       <p class="muted small">Used by the 3D view and for where moving heads land. To stand a light on the floor, drag it below the floor line in 2D (lower = further downstage) or choose <i>On the floor</i>. In 3D, drag a fixture to slide it across the stage, or Alt-drag (Option-drag) to raise it or lower it to the floor.</p>`;
     return;
   }
@@ -3124,6 +3162,19 @@ function wireStage() {
   stageView = new StageView($('#stage-canvas'), {
     editable: true,
     onSelect: (id) => { stageSelected = id; renderStageProps(); },
+    onTruss: () => { stageSelected = null; renderStageProps(); },
+    onTrussMove: ({ truss, start, fixtures, towers = [] }) => {
+      const end = { ...truss }, ends = fixtures.map(({ fx }) => ({ ...fx.stage }));
+      const towerEnds = towers.map((x) => ({ ...x.t }));
+      Object.assign(truss, start);
+      for (const x of towers) Object.assign(x.t, x.start);
+      for (const { fx, start: fs } of fixtures) fx.stage = fs;
+      mutate(() => {
+        for (const e of [end, ...towerEnds]) { const t = (S.show.stage.trusses || []).find((x) => x.id === e.id); if (t) Object.assign(t, e); }
+        fixtures.forEach(({ fx }, i) => { const f = S.show.fixtures.find((x) => x.id === fx.id); if (f) f.stage = ends[i]; });
+      }, { render: false });
+      renderStageProps();
+    },
     onMove: (moves) => {
       const ends = moves.map(({ fx }) => ({ ...fx.stage }));
       for (const { fx, start } of moves) fx.stage = start;
@@ -3199,7 +3250,51 @@ function wireStage() {
   $('#stage-arrange').addEventListener('click', () => {
     mutate(() => { for (const f of S.show.fixtures) delete f.stage; defaultPlacement(S.show.fixtures); }, { render: false });
   });
+  $('#stage-add-truss').addEventListener('change', (e) => {
+    const type = e.target.value; e.target.value = '';
+    if (!type) return;
+    const st = S.show.stage;
+    const add = type === 'goalpost' ? goalpost(st) : [newTruss(type, st)];
+    mutate(() => { S.show.stage.trusses = [...(S.show.stage.trusses || []), ...add]; }, { render: false });
+    selectTruss(add[add.length - 1].id);
+  });
+  $('#stage-props').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-truss]'); if (!b) return;
+    const t = selectedTruss(); if (!t) return;
+    if (b.dataset.truss === 'delete') {
+      mutate(() => {
+        S.show.stage.trusses = S.show.stage.trusses.filter((x) => x.id !== t.id);
+        for (const f of S.show.fixtures) if (f.stage && f.stage.truss === t.id) delete f.stage.truss;
+      }, { render: false });
+      selectTruss(null);
+    } else if (b.dataset.truss === 'dup') {
+      const copy = { ...t, id: newTruss(t.type, S.show.stage).id };
+      if (t.type === 'tower') copy.x = Math.min(0.98, t.x + 0.1); else copy.z = Math.min(1, t.z + 0.15);
+      mutate(() => { S.show.stage.trusses.push(copy); }, { render: false });
+      selectTruss(copy.id);
+    }
+  });
   $('#stage-props').addEventListener('input', (e) => {
+    const tk = e.target.dataset.tp;
+    if (tk) {
+      const t = selectedTruss(); if (!t) return;
+      const v = Number(e.target.value), size = stageSize(S.show.stage), fl = S.show.stage.floor ?? 0.86;
+      const label = (x) => { if (e.target.nextElementSibling) e.target.nextElementSibling.textContent = x; };
+      if (tk === 'len' && v > 0) t.len = v;
+      if (tk === 'h' && v > 0) t.h = v;
+      if (tk === 'size') t.size = v / 100;
+      if (tk === 'rot') { t.rot = v; label(`${v}°`); }
+      if (tk === 'z') { t.z = v / 100; label(`${Math.round(t.z * size.d * 10) / 10} m`); }
+      if (tk === 'x') t.x = v / 100;
+      if (tk === 'height' && v >= 0) {
+        // raise or lower it; the lights hung on it go with it
+        const ny = Math.max(0.01, Math.min(fl - 0.01, fl * (1 - Math.min(v, size.h) / size.h)));
+        const dy = ny - t.y; t.y = ny;
+        for (const f of S.show.fixtures) if (f.stage && f.stage.truss === t.id) f.stage.y = Math.max(0.02, Math.min(fl, f.stage.y + dy));
+      }
+      markDirty();
+      return;
+    }
     const ss = e.target.dataset.ss;
     if (ss) {
       const v = Number(e.target.value);
