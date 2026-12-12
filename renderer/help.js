@@ -35,6 +35,7 @@ export const HELP_SECTIONS = [
     html: `
       <p>Each song has its own lighting timeline under the cue list. Coloured markers are looks, and the shaded ramp after each one is its fade time.</p>
       <ul>
+        <li><b>Start, end, fades and volume:</b> drag the light-blue <b>START</b> and <b>END</b> lines to trim the song, the small squares to set the fade in and fade out, and the level line between them up or down to set the volume (it clicks to 0 dB; drag to the bottom for silent). Hold ⌥ (Alt) to move start/end off the snap grid. Changes apply while the song plays, and the same values are in the cue info, where you can type them.</li>
         <li><b>Add a look:</b> double-click the waveform, press <b>M</b> at the playhead or cursor, or use <b>Add at playhead</b>.</li>
         <li><b>Record live:</b> arm <b>● Rec</b> (R) while the song plays and press <b>1-9</b> to drop scenes 1-9 at the playhead.</li>
         <li><b>Move a marker:</b> drag it, or select it and press ← → to nudge by 0.1 s (hold ⇧ for 1 s). You can also type an exact time in the list below.</li>

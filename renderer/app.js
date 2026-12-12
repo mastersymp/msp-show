@@ -896,6 +896,16 @@ function renderCueListStatus() {
 
 // ---------------------------------------------------------------- UI: inspector
 
+// Keep the cue info fields in step while a waveform handle is dragged (without rebuilding the panel).
+function syncInspectorTrim(c) {
+  const set = (f, v) => { const el = $(`#inspector [data-f="${f}"]`); if (el && document.activeElement !== el) el.value = v; };
+  set('volumeDb', c.volumeDb);
+  set('fadeIn', c.fadeIn || 0);
+  set('fadeOut', c.fadeOut || 0);
+  set('startAt', formatTime(c.startAt || 0));
+  set('endAt', c.endAt ? formatTime(c.endAt) : '');
+}
+
 function renderInspector() {
   const el = $('#inspector');
   const c = selectedCue();
@@ -914,6 +924,7 @@ function renderInspector() {
       <div class="grid">
         <label>Volume <input data-f="volumeDb" type="number" step="0.5" min="-60" max="12" value="${c.volumeDb}" class="num" /> dB</label>
         <label>Fade in <input data-f="fadeIn" type="number" step="0.1" min="0" value="${c.fadeIn}" class="num" /> s</label>
+        <label title="Fades out before the end point">Fade out <input data-f="fadeOut" type="number" step="0.1" min="0" value="${c.fadeOut || 0}" class="num" /> s</label>
         <label>Start at <input data-f="startAt" data-time type="text" value="${formatTime(c.startAt)}" class="tm" /></label>
         <label>End at <input data-f="endAt" data-time type="text" value="${c.endAt ? formatTime(c.endAt) : ''}" placeholder="end" class="tm" /></label>
       </div>
@@ -982,6 +993,7 @@ function onInspectorChange(e) {
   });
   const run = S.runs.get(c.id);
   if (run && f === 'volumeDb') audio.setVolume(run, v);
+  if (run && (f === 'fadeIn' || f === 'fadeOut')) audio.setEnvelope(run, { fadeIn: c.fadeIn, fadeOut: c.fadeOut });
 }
 
 // ---------------------------------------------------------------- UI: timeline panel
@@ -1010,7 +1022,7 @@ function renderTimelinePanel() {
   timeline.cursor = S.cursor.get(c.id) || 0;
   timeline.setCue({
     peaks, duration: (peaks && peaks.duration) || c.duration || 0, events: c.events || [],
-    info: eventInfo, startAt: c.startAt, endAt: c.endAt, keepView: sameCue,
+    info: eventInfo, startAt: c.startAt, endAt: c.endAt, fadeIn: c.fadeIn, fadeOut: c.fadeOut, volumeDb: c.volumeDb, keepView: sameCue,
   });
   renderEventTable();
 }
@@ -2787,6 +2799,28 @@ function wireEvents() {
       ev.time = before.time; if (before.length !== undefined) ev.length = before.length;
       mutate(() => { ev.time = after.time; if (after.length !== undefined) ev.length = after.length; }, { render: false });
       renderEventTable();
+    },
+    // Start / end / fade / volume handles on the waveform: live while dragging, one undo step at the end.
+    onTrimming: (v, what) => {
+      const c = selectedCue(); if (!c || c.type !== 'audio') return;
+      Object.assign(c, v);
+      const run = S.runs.get(c.id);
+      if (run) {
+        if (what === 'vol' || v.volumeDb !== run.lastDb) { audio.setVolume(run, v.volumeDb); run.lastDb = v.volumeDb; }
+        if (what === 'fadeIn' || what === 'fadeOut') audio.setEnvelope(run, { fadeIn: v.fadeIn, fadeOut: v.fadeOut });
+      }
+      syncInspectorTrim(c);
+    },
+    onTrimCommit: (v, before) => {
+      const c = selectedCue(); if (!c) return;
+      Object.assign(c, before);
+      mutate(() => { Object.assign(c, v); });
+      const run = S.runs.get(c.id);
+      if (run && !run.stopping) {
+        // a new end point applies to the song that's playing too
+        const end = c.endAt && c.endAt > 0 ? Math.min(c.endAt, run.entry.buffer.duration) : run.entry.buffer.duration;
+        if (Math.abs(end - run.end) > 0.001) { const pos = audio.position(run); run.end = end; if (pos < end - 0.05) audio.seek(run, pos); else audio.stop(run, 0.3); }
+      }
     },
     onDeleteEvent: (id) => deleteEvent(id),
     onAddAt: (t) => addEventAt(t),
