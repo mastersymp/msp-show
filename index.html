@@ -82,6 +82,9 @@ kbd { font: 600 12px 'IBM Plex Mono', monospace; background: var(--panel2); bord
 .notes h1, .notes h2, .notes h3, .notes h4 { font-size: 15px; color: var(--text); letter-spacing: 0; text-transform: none; margin: 12px 0 4px; }
 .notes ul { padding-left: 18px; margin: 4px 0; }
 .err { color: var(--muted); }
+#support .card p { margin-bottom: 12px; color: var(--muted); font-size: 14.5px; }
+#support .dl { margin-top: 0; flex-direction: row; flex-wrap: wrap; }
+#support .dl .btn { flex: 1 1 260px; }
 footer { border-top: 1px solid var(--line); margin-top: 30px; padding: 22px 0 40px; color: var(--muted); font-size: 13px; display: flex; gap: 16px; flex-wrap: wrap; }
 @media (max-width: 820px) { .hero, .cards { grid-template-columns: 1fr; } h1 { font-size: 34px; } header nav { display: none; } }
 </style>
@@ -92,7 +95,7 @@ footer { border-top: 1px solid var(--line); margin-top: 30px; padding: 22px 0 40
   <header>
     <div class="brand"><img src="assets/msp-logo.png" alt="MSP" /><i></i><span class="mword">STAGE<em>Q</em></span></div>
     <div class="tag">Playback · Lighting · Timecode</div>
-    <nav><a href="#install">Install</a><a href="#versions">All versions</a><a href="https://github.com/mastersymp/msp-stage-q">GitHub</a></nav>
+    <nav><a href="#install">Install</a><a href="#versions">All versions</a><a href="#support">Support</a><a href="https://github.com/mastersymp/msp-stage-q">GitHub</a></nav>
   </header>
 
   <div class="hero">
@@ -147,6 +150,17 @@ footer { border-top: 1px solid var(--line); margin-top: 30px; padding: 22px 0 40
     </div>
   </section>
 
+  <section id="support">
+    <h2>Support StageQ</h2>
+    <div class="card support">
+      <p>MSP StageQ is free. If it helps your shows, you can support its development with a PayPal donation. Any amount is appreciated.</p>
+      <div class="dl">
+        <a class="btn" href="https://paypal.me/OJSymister" rel="noopener"><span class="t"><b>Donate in US dollars</b><span>PayPal · USD</span></span></a>
+        <a class="btn" href="https://paypal.me/OSymister" rel="noopener"><span class="t"><b>Donate in Jamaican dollars</b><span>PayPal · JMD</span></span></a>
+      </div>
+    </div>
+  </section>
+
   <section id="versions">
     <h2>All versions</h2>
     <div id="releases"><p class="err">Loading releases…</p></div>
@@ -157,6 +171,7 @@ footer { border-top: 1px solid var(--line); margin-top: 30px; padding: 22px 0 40
     <a href="https://github.com/mastersymp/msp-stage-q">Source on GitHub</a>
     <a href="https://github.com/mastersymp/msp-stage-q/releases">Releases</a>
     <a href="https://github.com/mastersymp/msp-stage-q/issues">Report a problem</a>
+    <a href="#support">Support StageQ</a>
     <span>Figtree and IBM Plex Mono fonts under the SIL Open Font License.</span>
   </footer>
 </div>
