@@ -6,7 +6,7 @@
 
 // The web app's /exec address, from MSP's own Google account. Empty = not set up yet: the app
 // then offers Copy report / Show log file only.
-const BUG_REPORT_URL = '';
+const BUG_REPORT_URL = 'https://script.google.com/macros/s/AKfycbzor9-WgOEEjC-7DRojAwTp_MGJIvQKYsGpv6Yoe3gUja5PuNMi6WNUqBrEjmHjRCaxAg/exec';
 // Must match APP_TOKEN in the script's properties. Not a secret (this app is public); it only
 // keeps casual junk out. The script also limits size and how many reports arrive per hour.
 const BUG_REPORT_TOKEN = 'sq-0c5c840783baed04618e014a';
