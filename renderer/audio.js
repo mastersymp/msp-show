@@ -78,7 +78,11 @@ export class AudioEngine {
       const bytes = await window.msp.readFile(path);
       const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
       const buffer = await this.ctx.decodeAudioData(ab);
-      const peaks = this.peaks.get(path) || computePeaks(buffer);
+      let peaks = this.peaks.get(path);
+      if (!peaks || Math.abs(peaks.duration - buffer.duration) > 0.05) {
+        peaks = await computePeaksAsync(buffer);
+        if (window.msp.savePeaks) window.msp.savePeaks(path, peaks).catch(() => {});
+      }
       this.peaks.set(path, peaks);
       const entry = { buffer, peaks };
       this.buffers.set(path, entry);
@@ -245,6 +249,37 @@ export class AudioEngine {
       finish();
     }
   }
+}
+
+// Waveform from the on-disk cache (made the last time this file was decoded), so long files
+// show their waveform at once without decoding.
+AudioEngine.prototype.loadCachedPeaks = async function (path) {
+  if (this.peaks.has(path) || !window.msp.loadPeaks) return this.peaks.get(path) || null;
+  try {
+    const p = await window.msp.loadPeaks(path);
+    if (p && p.min && p.max) { const q = { ...p, min: new Float32Array(p.min), max: new Float32Array(p.max) }; this.peaks.set(path, q); return q; }
+  } catch { /* no cache */ }
+  return null;
+};
+
+// Same as computePeaks, but gives the screen a turn every ~25 ms so a long file (a 35-minute
+// recording is ~100 million samples) doesn't freeze the app while its waveform is made.
+export async function computePeaksAsync(buffer, bucket = 512) {
+  const n = Math.ceil(buffer.length / bucket);
+  const min = new Float32Array(n), max = new Float32Array(n);
+  const a = buffer.getChannelData(0);
+  const b = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
+  const len = buffer.length;
+  let t0 = performance.now();
+  for (let k = 0; k < n; k++) {
+    let lo = 1, hi = -1;
+    const s0 = k * bucket, s1 = Math.min(len, s0 + bucket);
+    if (b) for (let i = s0; i < s1; i++) { const v = (a[i] + b[i]) * 0.5; if (v < lo) lo = v; if (v > hi) hi = v; }
+    else for (let i = s0; i < s1; i++) { const v = a[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
+    min[k] = lo; max[k] = hi;
+    if ((k & 1023) === 0 && performance.now() - t0 > 25) { await new Promise((r) => setTimeout(r, 0)); t0 = performance.now(); }
+  }
+  return { min, max, bucket, sampleRate: buffer.sampleRate, duration: buffer.duration };
 }
 
 // Min/max peaks per 512-sample bucket (mono mix) for waveform drawing.

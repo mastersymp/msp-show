@@ -550,11 +550,43 @@ app.whenReady().then(async () => {
       box.checked = false; box.dispatchEvent(new Event('change', { bubbles: true }));
       const hidden = getComputedStyle(document.querySelector('#timeline-panel')).display === 'none';
       const inspVisible = !!document.querySelector('#inspector').offsetParent;
+      const ir = document.querySelector('#inspector').getBoundingClientRect(), lr = document.querySelector('#cuelist-panel').getBoundingClientRect();
+      const inspBottom = window.__msp.prefs.inspectorPos === 'side' || (ir.top >= lr.bottom - 1 && ir.width > window.innerWidth * 0.8);
       document.querySelector('#panels-menu [data-act="all"]').click();
       document.body.click();
-      return { hidden, inspVisible, back: getComputedStyle(document.querySelector('#timeline-panel')).display !== 'none' };
+      return { hidden, inspVisible, inspBottom, back: getComputedStyle(document.querySelector('#timeline-panel')).display !== 'none' };
     })()`);
-    check('Panels menu hides and shows a panel (cue info stays visible)', pn.hidden && pn.inspVisible && pn.back, JSON.stringify(pn));
+    check('Panels menu hides and shows a panel (cue info stays visible, full width along the bottom)', pn.hidden && pn.inspVisible && pn.inspBottom && pn.back, JSON.stringify(pn));
+    // DMX status: a USB interface that isn't plugged in shows red with its name, and the status opens a device menu.
+    const dm = await js(`(async () => {
+      const m = window.__msp, S = m.S, keep = JSON.parse(JSON.stringify(S.show.settings.output));
+      m.mutate(() => { Object.assign(S.show.settings.output, { type: 'enttec', serialPath: '/dev/tty.usbmodemNOPE1', deviceName: 'DMXking ultraDMX MAX' }); }, { render: false });
+      await m.connectOutput();
+      await new Promise((r) => setTimeout(r, 2300)); // the regular status check must not turn it green
+      const dot = document.querySelector('#outstatus .dot').className, text = document.querySelector('#outstatus-text').textContent;
+      document.querySelector('#outstatus').click();
+      await new Promise((r) => setTimeout(r, 400));
+      const menu = document.querySelector('#dmx-menu');
+      const menuOpen = !menu.classList.contains('hidden'), hasRescan = !!menu.querySelector('[data-act="rescan"]'), hasConnect = !!menu.querySelector('[data-act="reconnect"]');
+      document.body.click();
+      m.mutate(() => { S.show.settings.output = keep; }, { render: false });
+      await m.connectOutput();
+      return { dot, text, menuOpen, hasRescan, hasConnect, closed: menu.classList.contains('hidden') };
+    })()`);
+    check('unplugged USB interface shows red with its name; clicking it opens rescan / connect', /err/.test(dm.dot) && /^DMXking ultraDMX MAX: not connected/.test(dm.text) && dm.menuOpen && dm.hasRescan && dm.hasConnect && dm.closed, JSON.stringify(dm));
+    // GO protection is set in seconds.
+    const gg = await js(`(async () => {
+      document.querySelector('#tabs button[data-tab="settings"]').click();
+      await new Promise((r) => setTimeout(r, 600));
+      const f = document.querySelector('#pref-goGuardMs'), unit = f.nextSibling.textContent.trim(), shown = f.value;
+      document.querySelector('#pref-goGuard').checked = true;
+      f.value = '0.75'; f.dispatchEvent(new Event('change', { bubbles: true }));
+      const ms = window.__msp.prefs.goGuardMs;
+      f.value = String(Number(shown)); f.dispatchEvent(new Event('change', { bubbles: true }));
+      document.querySelector('#tabs button[data-tab="show"]').click();
+      return { unit, shown, ms };
+    })()`);
+    check('GO protection is shown and set in seconds', gg.unit === 's' && Number(gg.shown) < 10 && gg.ms === 750, JSON.stringify(gg));
     // Presets: add a chase preset (it makes its scenes) and an effect preset.
     const pr = await js(`(async () => {
       const S = window.__msp.S; const n0 = S.show.chases.length, e0 = S.show.effects.length;

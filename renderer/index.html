@@ -36,7 +36,7 @@
       <button id="blackout-btn" title="Blackout (B)">Blackout</button>
       <button id="house-btn" title="House lights: a working light that overrides everything (H)">House</button>
     </div>
-    <div id="outstatus" title="DMX output"><span class="dot"></span><span id="outstatus-text">No DMX output</span></div>
+    <div id="outstatus" title="DMX output. Click to choose or reconnect." role="button" tabindex="0"><span class="dot"></span><span id="outstatus-text">No DMX output</span></div>
     <div id="wallclock" title="Time of day. Click to switch between 12- and 24-hour."><div id="wall-time">--:--:--</div><div id="wall-date"></div></div>
   </header>
 
@@ -54,6 +54,7 @@
     <button id="help-btn" title="How to Use (F1)">? Help</button>
   </nav>
   <div id="panels-menu" class="hidden"></div>
+  <div id="dmx-menu" class="hidden"></div>
   <div id="notice-bar" class="hidden"></div>
   <div id="sandbox-bar" class="hidden">
     <b>SANDBOX</b>
@@ -122,6 +123,7 @@
         <div id="tl-events-scroll"><table id="tl-events"><thead><tr><th>Time</th><th>Look / chase / effect</th><th>Fade (s)</th><th>Length (s)</th><th></th></tr></thead><tbody></tbody></table></div>
         <div id="insp-slot-under"></div>
       </div>
+      <div id="insp-slot-bottom"></div>
     </section>
 
     <section id="tab-live" class="tab">

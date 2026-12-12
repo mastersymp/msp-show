@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs/promises');
 const { DmxOutputManager } = require('./src/dmx-output');
 const updater = require('./src/updater');
+const peakCache = require('./src/peak-cache');
 
 const dmx = new DmxOutputManager();
 let win = null;
@@ -113,6 +114,11 @@ ipcMain.handle('file:read', async (_e, filePath) => {
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 });
 
+// Waveform cache (see src/peak-cache.js).
+const peakDir = () => path.join(app.getPath('userData'), 'waveforms');
+ipcMain.handle('peaks:load', (_e, p) => peakCache.load(peakDir(), p));
+ipcMain.handle('peaks:save', (_e, p, peaks) => peakCache.save(peakDir(), p, peaks).catch(() => false));
+
 ipcMain.handle('file:exists', async (_e, filePath) => {
   try { await fs.access(filePath); return true; } catch { return false; }
 });
@@ -177,6 +183,9 @@ ipcMain.handle('dmx:configure', async (_e, config) => {
   return res;
 });
 ipcMain.handle('dmx:status', () => dmx.status());
+ipcMain.handle('dmx:disconnect', () => dmx.disconnect());
+// Notice a USB interface being unplugged / plugged back in, and reconnect by itself.
+dmx.startWatch((st) => { if (win && !win.isDestroyed()) win.webContents.send('dmx:status-changed', st); });
 ipcMain.on('dmx:frame', (_e, data) => dmx.setFrame(data));
 
 ipcMain.handle('shell:reveal', (_e, p) => shell.showItemInFolder(p));
@@ -279,6 +288,7 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  dmx.stopWatch();
   dmx.stopDriver();
   app.quit();
 });

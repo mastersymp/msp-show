@@ -344,17 +344,38 @@ async function ensureLoaded(cue) {
   }
 }
 
-// Keep the selected cue and the next two audio cues decoded so GO is instant.
+// Keep the selected cue and the next two audio cues decoded so GO is instant. One file at a
+// time, nearest first, so opening a show with long recordings doesn't swamp the app.
+let preloadQueue = [], preloading = false;
 function preloadAround() {
   const i = Math.max(0, cueIndex(S.selectedCueId));
   const keep = new Set();
-  let n = 0;
-  for (let j = i; j < cues().length && n < 3; j++) {
+  const want = [];
+  for (let j = i; j < cues().length && want.length < 3; j++) {
     const c = cues()[j];
-    if (c.type === 'audio' && c.file) { keep.add(c.file); ensureLoaded(c); n++; }
+    if (c.type === 'audio' && c.file) { keep.add(c.file); want.push(c.id); }
   }
   for (const r of S.runs.values()) { const c = cueById(r.cueId); if (c) keep.add(c.file); }
   audio.evict(keep, 6);
+  preloadQueue = want;
+  if (!preloading) runPreload();
+}
+async function runPreload() {
+  preloading = true;
+  try {
+    while (preloadQueue.length) {
+      const c = cueById(preloadQueue.shift());
+      if (c && c.file && !audio.buffers.has(c.file)) await ensureLoaded(c);
+    }
+  } finally { preloading = false; }
+}
+// Waveforms saved from last time: show them straight away, before any decoding.
+async function loadCachedWaveforms() {
+  for (const c of cues()) {
+    if (c.type !== 'audio' || !c.file || audio.peaks.has(c.file)) continue;
+    const p = await audio.loadCachedPeaks(c.file);
+    if (p && S.selectedCueId === c.id) renderTimelinePanel();
+  }
 }
 
 // ---------------------------------------------------------------- playback
@@ -1927,6 +1948,7 @@ async function renderSettings() {
   const o = S.show.settings.output;
   const a = S.show.settings.audio;
   const [ports, devices, chaseHtml] = await Promise.all([window.msp.listSerialPorts(), AudioEngine.listOutputDevices(), renderChaseSection()]);
+  settingsPorts = ports;
   const max = audio.maxChannels;
   const chOpts = (sel, withOff) => (withOff ? [`<option value="0" ${!Number(sel) ? 'selected' : ''}>Off</option>`] : [])
     .concat(Array.from({ length: max }, (_, i) => `<option value="${i + 1}" ${Number(sel) === i + 1 ? 'selected' : ''}>${i + 1}</option>`)).join('');
@@ -1952,7 +1974,7 @@ async function renderSettings() {
             <option value="">— choose —</option>
             ${ports.map((p) => `<option value="${esc(p.path)}" ${p.path === o.serialPath ? 'selected' : ''}>${p.name ? `${esc(p.name)} · ` : ''}${esc(basename(p.path))}${!p.name && p.manufacturer ? ` (${esc(p.manufacturer)})` : ''}${p.likelyEnttec ? ' ★' : ''}</option>`).join('')}
           </select></label> <button id="out-rescan" class="link">Rescan</button>
-          <p class="muted small">On a Mac use the <b>cu.usbserial-…</b> port. ★ marks FTDI-based devices such as the ultraDMX Micro / Pro and Enttec Pro.</p>
+          <p class="muted small">Pick your interface by name. ★ marks FTDI-based devices such as the ultraDMX Micro / Pro and Enttec Pro. You can also click the DMX status at the top of the window to pick, rescan or reconnect.</p>
         </div>
         <div id="out-net" class="${o.type === 'artnet' || o.type === 'sacn' ? '' : 'hidden'}">
           <label>Destination IP <input id="out-host" value="${esc(o.host || '')}" placeholder="${o.type === 'sacn' ? 'blank = multicast' : '255.255.255.255 or node IP'}" /></label>
@@ -2008,7 +2030,7 @@ async function renderSettings() {
     ${sec('live', 'Live show', `
       <div class="grid col">
         <label><input type="checkbox" id="pref-goGuard" ${P.goGuardMs > 0 ? 'checked' : ''}/> GO protection: ignore a second GO within
-          <input id="pref-goGuardMs" type="number" min="100" max="2000" step="50" value="${P.goGuardMs || 400}" class="num" /> ms</label>
+          <input id="pref-goGuardMs" type="number" min="0.1" max="5" step="0.05" value="${(P.goGuardMs || 400) / 1000}" class="num" /> s</label>
         <label><input type="checkbox" id="pref-panicLights" ${P.panicLights !== false ? 'checked' : ''}/> Panic (Esc) also blacks out the lights</label>
         <label><input type="checkbox" id="pref-confirmQuit" ${P.confirmQuit ? 'checked' : ''}/> Ask before quitting while audio is playing</label>
         <label><input type="checkbox" id="pref-followPlayhead" ${P.followPlayhead ? 'checked' : ''}/> Timeline follows the playhead</label>
@@ -2066,8 +2088,18 @@ async function connectOutput() {
   const st = await window.msp.configureDmx({ ...o, rateHz: prefs.dmxRate });
   S.dmxStatus = st;
   updateOutStatus();
-  if (st.error) toast(`DMX: ${st.error}`, 'error');
+  if (st.error === 'Not connected' && o.type === 'enttec') toast(`DMX: ${outName(st)} isn't plugged in. StageQ will connect when it is.`, 'error');
+  else if (st.error) toast(`DMX: ${st.error}`, 'error');
   return st;
+}
+
+function outName(st) {
+  const o = S.show.settings.output;
+  const t = (st && st.type) || o.type;
+  if (t === 'enttec') return (st && st.deviceName) || o.deviceName || 'USB DMX interface';
+  if (t === 'artnet') return `Art-Net ${o.host} u${o.universe}`;
+  if (t === 'sacn') return `sACN u${o.universe}`;
+  return 'No DMX output';
 }
 
 function updateOutStatus() {
@@ -2075,14 +2107,86 @@ function updateOutStatus() {
   const o = S.show.settings.output;
   const dot = $('#outstatus .dot');
   let text = 'No DMX output', cls = '';
-  if (st && st.type !== 'none' && st.type) {
-    const what = { enttec: st.deviceName || `USB ${basename(o.serialPath)}`, artnet: `Art-Net ${o.host} u${o.universe}`, sacn: `sACN u${o.universe}` }[st.type];
-    if (st.error) { text = `${what}: ${st.error}`; cls = 'err'; } else { text = what; cls = 'ok'; }
+  if (o.type && o.type !== 'none') {
+    const what = outName(st);
+    if (st && st.connected) { text = what; cls = 'ok'; }
+    else if (!st) { text = `${what}: not connected`; cls = 'err'; }
+    else { text = `${what}: ${(st.error || 'not connected').replace(/^Not connected$/, 'not connected')}`; cls = 'err'; }
   }
   dot.className = `dot ${cls}`;
   $('#outstatus-text').textContent = text;
-  $('#outstatus').title = st && st.type === 'enttec' ? `DMX output: ${st.deviceName ? `${st.deviceName}, ` : ''}port ${o.serialPath}` : 'DMX output';
-  if ($('#out-msg')) $('#out-msg').textContent = st ? (st.error ? st.error : (st.type !== 'none' ? 'Connected' : '')) : '';
+  $('#outstatus').title = `${o.type === 'enttec' && o.serialPath ? `DMX output: ${outName(st)}, port ${o.serialPath}` : 'DMX output'}. Click to choose or reconnect.`;
+  if ($('#out-msg')) $('#out-msg').textContent = st ? (st.connected ? 'Connected' : (o.type !== 'none' ? (st.error || 'Not connected') : '')) : '';
+  if (!$('#dmx-menu').classList.contains('hidden')) renderDmxMenu();
+}
+
+// Click the DMX status in the header: see what's plugged in, pick it, rescan, reconnect, disconnect.
+let dmxPorts = null;
+let settingsPorts = [];
+async function rescanDmxPorts() {
+  dmxPorts = null; renderDmxMenu();
+  dmxPorts = await window.msp.listSerialPorts();
+  renderDmxMenu();
+}
+function renderDmxMenu() {
+  const o = S.show.settings.output, st = S.dmxStatus;
+  const on = !!(st && st.connected);
+  const list = dmxPorts == null ? '<div class="muted small">Looking for USB interfaces…</div>'
+    : !dmxPorts.length ? '<div class="muted small">No USB interfaces found. Plug one in and press Rescan.</div>'
+    : dmxPorts.map((p) => {
+      const cur = o.type === 'enttec' && p.path === o.serialPath;
+      return `<button class="dm-port ${cur ? 'cur' : ''}" data-port="${esc(p.path)}" title="${esc(p.path)}"><b>${esc(p.name || 'USB serial device')}</b><span class="muted small">${esc(basename(p.path))}${p.likelyEnttec ? ' ★' : ''}</span>${cur ? `<span class="dm-tag ${on ? 'ok' : 'err'}">${on ? 'Connected' : 'Chosen'}</span>` : ''}</button>`;
+    }).join('');
+  $('#dmx-menu').innerHTML = `<div class="pm-title">DMX output</div>
+    <div class="dm-now"><span class="dot ${o.type === 'none' ? '' : on ? 'ok' : 'err'}"></span>${esc(o.type === 'none' ? 'No DMX output' : outName(st))}${o.type !== 'none' && !on ? ` <span class="muted">(${esc(((st && st.error) || 'not connected').replace(/^Not connected$/, 'not connected'))})</span>` : ''}</div>
+    <div class="pm-title">USB interfaces</div>
+    <div class="dm-ports">${list}</div>
+    <div class="dm-acts">
+      <button data-act="rescan">Rescan</button>
+      ${o.type !== 'none' ? `<button data-act="reconnect" class="primary">${on ? 'Reconnect' : 'Connect'}</button>` : ''}
+      ${on ? '<button data-act="disconnect">Disconnect</button>' : ''}
+      <button class="link" data-act="settings">DMX settings…</button>
+    </div>
+    ${o.type === 'enttec' ? '<div class="muted small">Unplugged? StageQ reconnects by itself when the interface comes back.</div>' : ''}`;
+}
+async function chooseDmxPort(path) {
+  const p = (dmxPorts || []).find((x) => x.path === path);
+  mutate(() => {
+    const o = S.show.settings.output;
+    o.type = 'enttec'; o.serialPath = path;
+    o.deviceName = (p && p.name) || ''; o.serialNumber = (p && p.serialNumber) || '';
+  }, { render: false });
+  await connectOutput();
+  if ($('#tab-settings').classList.contains('active')) renderSettings();
+}
+function wireDmxMenu() {
+  const menu = $('#dmx-menu');
+  $('#outstatus').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = menu.classList.toggle('hidden') === false;
+    if (open) {
+      const r = $('#outstatus').getBoundingClientRect();
+      menu.style.top = `${r.bottom + 6}px`; menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - 340))}px`;
+      rescanDmxPorts();
+    }
+  });
+  menu.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.port) return chooseDmxPort(b.dataset.port);
+    const act = b.dataset.act;
+    if (act === 'rescan') rescanDmxPorts();
+    else if (act === 'reconnect') { await connectOutput(); rescanDmxPorts(); }
+    else if (act === 'disconnect') { S.dmxStatus = await window.msp.dmxDisconnect(); updateOutStatus(); }
+    else if (act === 'settings') { menu.classList.add('hidden'); openSettingsSection('dmx'); }
+  });
+  document.addEventListener('click', () => menu.classList.add('hidden'));
+  if (window.msp.onDmxStatus) window.msp.onDmxStatus((st) => {
+    const was = S.dmxStatus && S.dmxStatus.connected;
+    S.dmxStatus = st; updateOutStatus();
+    if (st.connected && !was) toast(`DMX: ${outName(st)} connected`);
+    else if (!st.connected && was) toast(`DMX: ${outName(st)} ${st.error === 'Device disconnected' ? 'unplugged' : 'lost'}. It will reconnect when it's back.`, 'error');
+  });
 }
 
 // ---------------------------------------------------------------- render all
@@ -2443,7 +2547,9 @@ function loadShowData(data, filePath) {
   S.sceneCache.clear();
   audio.applySettings(S.show.settings.audio);
   renderAll();
+  loadCachedWaveforms();
   if (S.show.settings.output.type !== 'none' && prefs.autoConnect) connectOutput();
+  else { S.dmxStatus = null; updateOutStatus(); }
 }
 
 async function saveShow(saveAs) {
@@ -2680,6 +2786,12 @@ function closeHelp() { $('#help').classList.add('hidden'); }
 function showTab(name) {
   const b = $(`#tabs button[data-tab="${name}"]`);
   if (b) b.click();
+}
+function openSettingsSection(id) {
+  showTab('settings');
+  let tries = 0;
+  const go = () => { const el = $(`#set-${id}`); if (el) el.scrollIntoView(); else if (tries++ < 20) setTimeout(go, 50); };
+  go();
 }
 
 function wireEvents() {
@@ -3150,7 +3262,11 @@ function wireEvents() {
       mutate(() => { o.type = t.value; if (t.value === 'sacn' && !o.universe) o.universe = 1; if (t.value === 'sacn' && o.host === '255.255.255.255') o.host = ''; if (t.value === 'artnet' && !o.host) o.host = '255.255.255.255'; }, { render: false });
       if (t.value === 'none') await connectOutput();
       renderSettings();
-    } else if (t.id === 'out-serial') { mutate(() => { o.serialPath = t.value; }, { render: false }); if (t.value) connectOutput(); }
+    } else if (t.id === 'out-serial') {
+      const p = (settingsPorts || []).find((x) => x.path === t.value);
+      mutate(() => { o.serialPath = t.value; o.deviceName = (p && p.name) || ''; o.serialNumber = (p && p.serialNumber) || ''; }, { render: false });
+      if (t.value) connectOutput();
+    }
     else if (t.id === 'out-host') mutate(() => { o.host = t.value.trim(); }, { render: false });
     else if (t.id === 'out-univ') mutate(() => { o.universe = Math.max(0, Number(t.value) || 0); }, { render: false });
     else if (t.id === 'au-device') { mutate(() => { a.deviceId = t.value; }, { render: false }); await audio.applySettings({ deviceId: t.value }); renderSettings(); }
@@ -3176,8 +3292,8 @@ function wireEvents() {
     else if (t.id === 'midi-learn-action') { if (midi.learn) { midi.learn = t.value; } }
     else if (t.id && t.id.startsWith('pref-')) {
       const k = t.id.slice(5);
-      if (k === 'goGuard') prefs.goGuardMs = t.checked ? Math.max(100, Number($('#pref-goGuardMs').value) || 400) : 0;
-      else if (k === 'goGuardMs') { if ($('#pref-goGuard').checked) prefs.goGuardMs = Math.max(100, Number(t.value) || 400); }
+      if (k === 'goGuard') prefs.goGuardMs = t.checked ? Math.max(100, Math.round((Number($('#pref-goGuardMs').value) || 0.4) * 1000)) : 0;
+      else if (k === 'goGuardMs') { if ($('#pref-goGuard').checked) prefs.goGuardMs = Math.max(100, Math.round((Number(t.value) || 0.4) * 1000)); }
       else if (k === 'dmxRate') { prefs.dmxRate = Number(t.value); if (S.show.settings.output.type !== 'none') connectOutput(); }
       else prefs[k] = t.checked;
       savePrefs();
@@ -3762,14 +3878,16 @@ function emptyListMenu(e) {
 let tlView = 'wave';
 function applyInspectorPos() {
   let pos = ['under', 'swap', 'side'].includes(prefs.inspectorPos) ? prefs.inspectorPos : 'under';
-  // With the timeline hidden, cue info goes beside the cue list so it doesn't vanish with it.
-  if (panelHidden('timeline-panel')) pos = 'side';
+  const chosen = pos;
+  // With the timeline hidden, cue info runs full width along the bottom (as it does under the
+  // waveform) so it doesn't vanish with it. "Beside the cue list" stays where it is.
+  if (panelHidden('timeline-panel') && pos !== 'side') pos = 'bottom';
   const insp = $('#inspector');
   $(`#insp-slot-${pos}`).appendChild(insp);
-  document.body.classList.remove('insp-under', 'insp-swap', 'insp-side');
+  document.body.classList.remove('insp-under', 'insp-swap', 'insp-side', 'insp-bottom');
   document.body.classList.add(`insp-${pos}`);
-  $('#insp-pos').value = pos;
-  if ($('#pref-inspectorPos')) $('#pref-inspectorPos').value = pos;
+  $('#insp-pos').value = chosen;
+  if ($('#pref-inspectorPos')) $('#pref-inspectorPos').value = chosen;
   $('#tl-view').classList.toggle('hidden', pos !== 'swap');
   setTlView(pos === 'swap' ? tlView : 'wave');
 }
@@ -3864,6 +3982,7 @@ async function boot() {
   if (window.msp.onUpdateProgress) window.msp.onUpdateProgress(onUpdateProgress);
   wireKnobs();
   wirePanels();
+  wireDmxMenu();
   let restored = false;
   try {
     const saved = JSON.parse(localStorage.getItem('msp-autosave') || 'null');

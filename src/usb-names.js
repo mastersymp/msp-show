@@ -36,10 +36,9 @@ function friendlyPortName(p, usb = {}) {
 function macUsbInfo() {
   return new Promise((resolve) => {
     if (process.platform !== 'darwin') return resolve([]);
-    execFile('ioreg', ['-r', '-c', 'IOUSBHostDevice', '-l', '-w0'], { timeout: 2000, maxBuffer: 8 * 1024 * 1024 }, (err, out) => {
-      if (err || !out) return resolve([]);
-      resolve(parseIoreg(out));
-    });
+    const run = (cls) => new Promise((res) => execFile('ioreg', ['-r', '-c', cls, '-l', '-w0'], { timeout: 2000, maxBuffer: 16 * 1024 * 1024 }, (err, out) => res(err || !out ? [] : parseIoreg(out))));
+    // IOUSBHostDevice on current macOS; IOUSBDevice on older systems.
+    run('IOUSBHostDevice').then((d) => (d.length ? d : run('IOUSBDevice'))).then(resolve, () => resolve([]));
   });
 }
 
@@ -49,19 +48,26 @@ function parseIoreg(out) {
     const get = (k) => { const m = block.match(new RegExp(`"${k}" = (?:"([^"]*)"|(\\d+))`)); return m ? (m[1] ?? Number(m[2])) : undefined; };
     const product = get('USB Product Name') ?? get('kUSBProductString');
     if (product === undefined) continue;
-    devs.push({ product, vendor: get('USB Vendor Name') ?? get('kUSBVendorString') ?? '', serial: get('USB Serial Number') ?? get('kUSBSerialNumberString') ?? '', vendorId: hex(get('idVendor')), productId: hex(get('idProduct')) });
+    // The device's serial port(s) appear further down its block (IOSerialBSDClient).
+    const ports = [...block.matchAll(/"IO(?:Callout|Dialin)Device" = "([^"]+)"/g)].map((m) => portKey(m[1]));
+    devs.push({ product, vendor: get('USB Vendor Name') ?? get('kUSBVendorString') ?? '', serial: get('USB Serial Number') ?? get('kUSBSerialNumberString') ?? '', vendorId: hex(get('idVendor')), productId: hex(get('idProduct')), ports: [...new Set(ports)] });
   }
   return devs;
 }
+
+// "/dev/tty.usbmodem123" and "/dev/cu.usbmodem123" are the same device.
+const portKey = (path) => String(path || '').replace(/^.*\//, '').replace(/^(tty|cu)\./, '');
 
 // Match a serial port to the USB device it belongs to.
 function matchUsb(p, devs) {
   const vid = hex(p.vendorId), pid = hex(p.productId);
   const sn = String(p.serialNumber || '');
-  return devs.find((d) => sn && d.serial && (d.serial === sn || p.path.includes(d.serial)))
+  const key = portKey(p.path);
+  return devs.find((d) => d.ports && d.ports.includes(key))
+    || devs.find((d) => sn && d.serial && (d.serial === sn || p.path.includes(d.serial)))
     || devs.find((d) => d.serial && p.path.includes(d.serial.slice(0, 10)))
     || (vid && devs.filter((d) => d.vendorId === vid && d.productId === pid).length === 1 ? devs.find((d) => d.vendorId === vid && d.productId === pid) : null)
     || {};
 }
 
-module.exports = { friendlyPortName, macUsbInfo, parseIoreg, matchUsb };
+module.exports = { friendlyPortName, macUsbInfo, parseIoreg, matchUsb, portKey };
