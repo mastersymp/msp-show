@@ -224,18 +224,40 @@ ipcMain.on('log:write', (_e, level, area, msg) => {
 });
 ipcMain.handle('log:path', () => { log('info', 'app', 'log opened'); return logger.file; });
 ipcMain.handle('log:reveal', () => { if (!logger) log('info', 'app', 'log opened'); shell.showItemInFolder(logger.file); });
-ipcMain.handle('bug:preview', (_e, { what, includeLog, dmx: dmxText } = {}) => {
+function bugInfo(dmxText) { return { version: app.getVersion(), os: osName(), arch: process.arch, dmx: dmxText || dmxLogLine(dmx.status()) }; }
+// Where reports go: MSP's Google Apps Script web app. While developing / testing (not packaged),
+// MSP_BUG_URL can point at a local test server.
+function bugUrl() {
+  const dev = !app.isPackaged && process.env.MSP_BUG_URL;
+  const url = dev || bugReport.BUG_REPORT_URL;
+  return bugReport.isAllowedUrl(url, { allowLocal: !!dev }) ? url : '';
+}
+// A random id for this computer, so the inbox can limit how many reports one computer sends.
+function installId() {
+  const f = path.join(app.getPath('userData'), 'install-id');
+  try { return require('fs').readFileSync(f, 'utf8').trim(); } catch { /* new */ }
+  const id = require('crypto').randomBytes(8).toString('hex');
+  try { require('fs').writeFileSync(f, id); } catch { /* ignore */ }
+  return id;
+}
+ipcMain.handle('bug:preview', (_e, { what, includeLog, dmx: dmxText, contact } = {}) => {
   if (!logger) log('info', 'app', 'bug report opened');
-  const info = { version: app.getVersion(), os: osName(), arch: process.arch, dmx: dmxText || dmxLogLine(dmx.status()) };
-  return bugReport.buildReport({ what, info, logLines: logger.tail(80), includeLog: includeLog !== false });
+  return { text: bugReport.buildReport({ what, contact, info: bugInfo(dmxText), logLines: logger.tail(80), includeLog: includeLog !== false }), canSend: !!bugUrl() };
 });
-// Opens the person's email app with the report filled in. Nothing is sent until they press Send.
-ipcMain.handle('bug:email', (_e, report) => {
-  const text = String(report || '').slice(0, 200000);
-  clipboard.writeText(text);
-  const { url, trimmed } = bugReport.mailtoUrl(text, { maxLength: process.platform === 'win32' ? 1900 : 8000 });
-  log('info', 'app', 'bug report email opened');
-  return shell.openExternal(url).then(() => ({ ok: true, trimmed }), (err) => ({ error: String((err && err.message) || err), trimmed }));
+// Sends the report the person has just looked at. Only when they press Send.
+let lastBugSend = 0;
+ipcMain.handle('bug:send', async (_e, { what, includeLog, dmx: dmxText, contact } = {}) => {
+  const url = bugUrl();
+  if (!url) return { ok: false, error: 'Sending reports isn\'t set up in this version yet.' };
+  if (Date.now() - lastBugSend < 15000) return { ok: false, error: 'Just sent one. Wait a few seconds before sending another.' };
+  lastBugSend = Date.now();
+  if (!logger) log('info', 'app', 'bug report opened');
+  const info = bugInfo(dmxText);
+  const report = bugReport.buildReport({ what, contact, info, logLines: logger.tail(80), includeLog: includeLog !== false });
+  const res = await bugReport.sendReport(net.fetch, url, bugReport.payload({ report, what, contact, info, install: installId() }));
+  log(res.ok ? 'info' : 'warn', 'app', res.ok ? 'bug report sent' : `bug report not sent: ${res.error}`);
+  if (!res.ok) lastBugSend = 0;
+  return res;
 });
 ipcMain.handle('bug:copy', (_e, report) => { clipboard.writeText(String(report || '')); return true; });
 ipcMain.on('dmx:frame', (_e, data) => dmx.setFrame(data));

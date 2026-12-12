@@ -21,7 +21,7 @@ contextBridge.exposeInMainWorld('msp', {
   log: (level, area, msg) => ipcRenderer.send('log:write', level, area, msg),
   revealLog: () => ipcRenderer.invoke('log:reveal'),
   bugPreview: (opts) => ipcRenderer.invoke('bug:preview', opts),
-  bugEmail: (report) => ipcRenderer.invoke('bug:email', report),
+  bugSend: (opts) => ipcRenderer.invoke('bug:send', opts),
   bugCopy: (report) => ipcRenderer.invoke('bug:copy', report),
   onDmxStatus: (cb) => ipcRenderer.on('dmx:status-changed', (_e, st) => cb(st)),
   sendDmxFrame: (u8) => ipcRenderer.send('dmx:frame', u8),

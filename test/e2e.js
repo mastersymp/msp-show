@@ -9,6 +9,11 @@ const os = require('os');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'msp-e2e-'));
 app.setPath('userData', path.join(tmp, 'userData'));
+// A stand-in for the Google Apps Script bug inbox.
+const http = require('http');
+const bugInbox = [];
+const bugServer = http.createServer((req, res) => { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { try { bugInbox.push(JSON.parse(b)); } catch { /* */ } res.setHeader('Content-Type', 'application/json'); res.end('{"ok":true,"message":"ok"}'); }); });
+bugServer.listen(0, '127.0.0.1', () => { process.env.MSP_BUG_URL = `http://127.0.0.1:${bugServer.address().port}/exec`; });
 
 function writeWav(file, seconds, sr = 48000) {
   const n = seconds * sr;
@@ -589,7 +594,7 @@ app.whenReady().then(async () => {
       return { unit, shown, ms };
     })()`);
     check('GO protection is shown and set in seconds', gg.unit === 's' && Number(gg.shown) < 10 && gg.ms === 750, JSON.stringify(gg));
-    // Report a bug: the dialog previews the email (description, version, recent log) and the log file exists.
+    // Report a bug: the dialog previews the report, and Send report posts it to the bug inbox.
     const bug = await js(`(async () => {
       window.__msp.openBugReport();
       await new Promise((r) => setTimeout(r, 400));
@@ -600,13 +605,20 @@ app.whenReady().then(async () => {
       await new Promise((r) => setTimeout(r, 300));
       const noLog = document.querySelector('#bug-preview').textContent;
       box.checked = true; box.dispatchEvent(new Event('change', { bubbles: true }));
+      const canSend = !document.querySelector('#bug-send').classList.contains('hidden');
+      document.querySelector('#bug-send').click();
+      for (let i = 0; i < 30 && !document.querySelector('#bug-dlg').classList.contains('hidden'); i++) await new Promise((r) => setTimeout(r, 100));
+      const sentClosed = document.querySelector('#bug-dlg').classList.contains('hidden');
+      window.__msp.openBugReport();
+      await new Promise((r) => setTimeout(r, 200));
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       await new Promise((r) => setTimeout(r, 100));
-      return { pre, noLog, closed: document.querySelector('#bug-dlg').classList.contains('hidden'), runs: window.__msp.S.runs.size };
+      return { pre, noLog, canSend, sentClosed, msg: document.querySelector('#bug-msg').textContent, closed: document.querySelector('#bug-dlg').classList.contains('hidden') };
     })()`);
+    const got = bugInbox[0] || {};
+    check('Report a Bug previews the report (description, version, DMX, recent log) and Send report delivers it', /GO did nothing on cue 4/.test(bug.pre) && /MSP StageQ \d+\.\d+\.\d+/.test(bug.pre) && /DMX output:/.test(bug.pre) && /Recent log/.test(bug.pre) && !/Recent log/.test(bug.noLog) && bug.canSend && bug.sentClosed && bug.closed && got.what === 'GO did nothing on cue 4' && /Recent log/.test(got.report || '') && /^sq-/.test(got.token || '') && !!got.install, JSON.stringify({ bug, got: { what: got.what, token: !!got.token, install: got.install } }).slice(0, 500));
     const logFile = path.join(tmp, 'userData', 'logs', 'stageq.log');
     const logText = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
-    check('Report a Bug previews the email with description, version, DMX and recent log; Esc closes it', /GO did nothing on cue 4/.test(bug.pre) && /MSP StageQ \d+\.\d+\.\d+/.test(bug.pre) && /DMX output:/.test(bug.pre) && /Recent log/.test(bug.pre) && !/Recent log/.test(bug.noLog) && bug.closed, JSON.stringify(bug).slice(0, 400));
     check('log file notes start-up and DMX connects', /INFO  app: MSP StageQ .* started/.test(logText) && /dmx: /.test(logText), logText.slice(0, 300));
     // Presets: add a chase preset (it makes its scenes) and an effect preset.
     const pr = await js(`(async () => {

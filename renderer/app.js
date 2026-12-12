@@ -3985,14 +3985,18 @@ function bugDmxText() {
   if (!o.type || o.type === 'none') return 'off';
   return `${outName(st)}${st && st.connected ? ' (connected)' : ` (not connected${st && st.error ? `: ${st.error}` : ''})`}`;
 }
+const bugOpts = () => ({ what: $('#bug-what').value, contact: $('#bug-contact').value, includeLog: $('#bug-log').checked, dmx: bugDmxText() });
 async function refreshBugPreview() {
-  const text = await window.msp.bugPreview({ what: $('#bug-what').value, includeLog: $('#bug-log').checked, dmx: bugDmxText() });
-  $('#bug-preview').textContent = text;
-  return text;
+  const r = await window.msp.bugPreview(bugOpts());
+  $('#bug-preview').textContent = r.text;
+  $('#bug-send').classList.toggle('hidden', !r.canSend);
+  if (!r.canSend && !$('#bug-msg').textContent) $('#bug-msg').textContent = "Sending isn't set up in this version yet. Use Copy report and send it to MSP another way.";
+  return r.text;
 }
 function openBugReport() {
   if (!$('#help').classList.contains('hidden')) closeHelp();
   $('#bug-msg').textContent = '';
+  $('#bug-send').disabled = false;
   $('#bug-dlg').classList.remove('hidden');
   refreshBugPreview();
   setTimeout(() => $('#bug-what').focus(), 30);
@@ -4000,17 +4004,28 @@ function openBugReport() {
 function closeBugReport() { $('#bug-dlg').classList.add('hidden'); }
 function wireBugReport() {
   let t = null;
-  $('#bug-what').addEventListener('input', () => { clearTimeout(t); t = setTimeout(refreshBugPreview, 250); });
+  const later = () => { clearTimeout(t); t = setTimeout(refreshBugPreview, 250); };
+  $('#bug-what').addEventListener('input', later);
+  $('#bug-contact').addEventListener('input', later);
   $('#bug-log').addEventListener('change', refreshBugPreview);
   $('#bug-close').addEventListener('click', closeBugReport);
   $('#bug-dlg').addEventListener('click', (e) => { if (e.target.id === 'bug-dlg') closeBugReport(); });
   $('#bug-reveal').addEventListener('click', () => window.msp.revealLog());
-  $('#bug-copy').addEventListener('click', async () => { await window.msp.bugCopy(await refreshBugPreview()); $('#bug-msg').textContent = 'Copied. Paste it into an email to mastersymproductions@outlook.com.'; });
+  $('#bug-copy').addEventListener('click', async () => { await window.msp.bugCopy(await refreshBugPreview()); $('#bug-msg').textContent = 'Copied.'; });
   $('#bug-send').addEventListener('click', async () => {
-    const r = await window.msp.bugEmail(await refreshBugPreview());
-    $('#bug-msg').textContent = r && r.error
-      ? "Couldn't open your email app. The report is copied: paste it into an email to mastersymproductions@outlook.com."
-      : `Your email app should open with the report${r && r.trimmed ? ' (the log was shortened to fit; the full report is copied, so you can paste it or attach the log file)' : ''}. It's also copied, in case it doesn't.`;
+    if (!$('#bug-what').value.trim()) { $('#bug-msg').textContent = 'Please say what happened first.'; $('#bug-what').focus(); return; }
+    const btn = $('#bug-send');
+    btn.disabled = true; $('#bug-msg').textContent = 'Sending…';
+    const r = await window.msp.bugSend(bugOpts());
+    if (r && r.ok) {
+      $('#bug-msg').textContent = '';
+      closeBugReport();
+      $('#bug-what').value = '';
+      toast('Bug report sent. Thank you!');
+    } else {
+      btn.disabled = false;
+      $('#bug-msg').textContent = `Not sent: ${(r && r.error) || 'something went wrong'}. You can try again, or use Copy report.`;
+    }
   });
   // Errors in the window go to the log too (a few per minute at most).
   let n = 0, since = Date.now();
