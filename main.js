@@ -89,6 +89,7 @@ function buildMenu() {
         { type: 'separator' },
         { label: 'Check for Updates…', click: () => sendMenu('check-updates') },
         { label: 'MSP StageQ on GitHub', click: () => shell.openExternal('https://github.com/mastersymp/msp-stage-q') },
+        { label: 'Support StageQ…', click: () => sendMenu('support') },
       ],
     },
   ];
@@ -180,8 +181,11 @@ ipcMain.on('dmx:frame', (_e, data) => dmx.setFrame(data));
 ipcMain.handle('shell:reveal', (_e, p) => shell.showItemInFolder(p));
 
 // Only our own download page / repo can be opened from the renderer.
+// Donation links (PayPal), shown under Help → Support StageQ.
+const SUPPORT_LINKS = ['https://paypal.me/OJSymister', 'https://paypal.me/OSymister'];
 ipcMain.handle('shell:open-external', (_e, url) => {
   if (typeof url === 'string' && /^https:\/\/(mastersymp\.github\.io\/msp-stage-q|github\.com\/mastersymp\/msp-stage-q)(\/|$)/.test(url)) return shell.openExternal(url);
+  if (SUPPORT_LINKS.includes(url)) return shell.openExternal(url);
   return false;
 });
 

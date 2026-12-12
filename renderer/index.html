@@ -50,8 +50,10 @@
     <div class="spacer"></div>
     <button id="sandbox-btn" class="sandbox-btn hidden" title="Leave the sandbox, keeping changes (S)">Sandbox on</button>
     <span id="showname"></span>
+    <button id="panels-btn" title="Show or hide the panels on this page">▤ Panels</button>
     <button id="help-btn" title="How to Use (F1)">? Help</button>
   </nav>
+  <div id="panels-menu" class="hidden"></div>
   <div id="notice-bar" class="hidden"></div>
   <div id="sandbox-bar" class="hidden">
     <b>SANDBOX</b>
@@ -128,10 +130,13 @@
           <button id="tap-btn" class="tap" title="Tap tempo (T)">TAP</button>
           <label>BPM <input id="live-bpm" type="number" min="20" max="300" step="0.1" class="num" /></label>
           <span id="beat-dot" class="beat"></span>
+          <button id="back-to-show" class="primary" title="Let go of every Live button and hand-aimed mover, and fade back to what the show is doing (⇧X)">⟲ Back to show</button>
+          <label title="How long Back to show takes to fade">in <input id="back-fade" type="number" min="0" max="30" step="0.5" class="num" /> s</label>
           <button id="release-all" title="Release all live buttons (X)">Release all</button>
           <label>Live master <input type="range" id="live-master" min="0" max="100" value="100" /></label>
           <div class="spacer"></div>
           <label>Columns <select id="live-cols"></select></label>
+          <label title="Buttons that touch each other take turns: turning one on turns the others it touches off (leave a gap to let them stack)"><input type="checkbox" id="live-touch" /> Touching buttons take turns</label>
           <label class="edit-toggle"><input type="checkbox" id="live-edit" /> Edit buttons</label>
           <button id="live-add" class="primary">+ Button</button>
         </div>
@@ -156,6 +161,7 @@
           <button id="scene-new">+ New</button>
           <button id="scene-dup">Duplicate</button>
           <button id="scene-del">Delete</button>
+          <select id="looks-preset" class="hidden" title="Add a ready-made chase or effect"></select>
         </div>
         <ul id="scene-list"></ul>
       </div>
@@ -174,7 +180,7 @@
 
     <section id="tab-stage" class="tab">
       <div class="panel" id="stage-panel">
-        <div class="toolbar">
+        <div class="toolbar" id="stage-toolbar">
           <strong>Virtual stage</strong>
           <span class="muted">Drag fixtures to place them. Shift-click to select several, then line them up. Guides show when a fixture lines up with another. It shows the live DMX output, so it works with or without a real rig.</span>
           <div class="spacer"></div>
@@ -184,6 +190,11 @@
           <button id="stage-align-col" title="Line up selected fixtures in a column">Line up column</button>
           <button id="stage-distribute" title="Space selected fixtures evenly">Space evenly</button>
           <button id="stage-arrange">Arrange on truss</button>
+          <select id="stage-add-truss" title="Add truss to the stage. Drag lights onto it to hang them; they move with it.">
+            <option value="">+ Add truss…</option>
+            <option value="box">Box truss</option><option value="tri">Triangle truss</option><option value="pipe">Pipe / bar</option>
+            <option value="tower">Tower</option><option value="circle">Circle truss</option><option value="goalpost">Goalpost (2 towers + truss)</option>
+          </select>
           <label>Background <input type="color" id="stage-bg" /></label>
           <label>Floor <input type="range" id="stage-floor" min="50" max="98" /></label>
           <label>Haze <input type="range" id="stage-haze" min="0" max="100" /></label>

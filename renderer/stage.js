@@ -1,7 +1,8 @@
 // 2D virtual stage: draws every patched fixture with the colour and intensity
 // it is receiving in the live DMX frame, as a front view with beams falling to the floor.
 import { fixtureChannels, channelRanges } from './engine.js';
-import { readPanTilt, isMover, fixturePos, beamDir, beamHit, beamHalfAngle, stageSize, panTiltDegrees } from './aim.js';
+import { readPanTilt, isMover, fixturePos, beamDir, beamHit, beamHalfAngle, stageSize, panTiltDegrees, mountOf } from './aim.js';
+import { trussEnds, towerHeight } from './truss.js';
 
 export const SHAPES = { par: 'Par / wash', spot: 'Spot (narrow)', bar: 'LED bar', mover: 'Moving head', blinder: 'Blinder / flood' };
 
@@ -71,7 +72,10 @@ export const STAGE_GRID = 40;   // grid cells across / down when snapping
 const GUIDE_PX = 6;
 
 export class StageView {
-  constructor(canvas, { editable = false, onSelect, onMove, onAim } = {}) {
+  constructor(canvas, { editable = false, onSelect, onMove, onAim, onTruss, onTrussMove } = {}) {
+    this.onTruss = onTruss;         // (trussId | null) when a truss is clicked
+    this.onTrussMove = onTrussMove; // ({ truss, start, fixtures: [{ fx, start }] }) after dragging one
+    this.trussSel = null;
     this.canvas = canvas;
     this.editable = editable;
     this.onSelect = onSelect;
@@ -103,6 +107,37 @@ export class StageView {
         const d = Math.hypot(x - p.x * W, y - p.y * H);
         if (d < r && d < bd) { best = m.fx; bd = d; }
       }
+    }
+    return best;
+  }
+
+  // A truss in canvas px: { a, b } ends for straight pieces and towers, { cx, cy, rx, ry } for a circle.
+  trussScreen(t) {
+    const st = this.stage || DEFAULT_STAGE, S = stageSize(st);
+    const W = this.canvas.clientWidth, H = this.canvas.clientHeight, fl = (st.floor ?? 0.86) * H;
+    const depthPx = (dz) => (dz / S.d) * (H - fl);
+    if (t.type === 'tower') {
+      const x = t.x * W, base = fl + t.z * (H - fl);
+      return { a: [x, base], b: [x, base - (towerHeight(t, st) / S.h) * fl] };
+    }
+    const cx = t.x * W, cy = t.y * H;
+    if (t.type === 'circle') { const rx = ((t.len || 4) / 2 / S.w) * W; return { cx, cy, rx, ry: Math.max(3, depthPx((t.len || 4) / 2)) }; }
+    const [a, b] = trussEnds(t, st);
+    const c = [(a[0] + b[0]) / 2, a[1], (a[2] + b[2]) / 2];
+    const p = (q) => [cx + ((q[0] - c[0]) / S.w) * W, cy + depthPx(q[2] - c[2])];
+    return { a: p(a), b: p(b) };
+  }
+
+  hitTruss(p) {
+    const W = this.canvas.clientWidth, H = this.canvas.clientHeight;
+    const x = p.x * W, y = p.y * H;
+    let best = null, bd = 9;
+    for (const t of (this.stage && this.stage.trusses) || []) {
+      const g = this.trussScreen(t);
+      let d;
+      if (g.rx) { const e = Math.hypot((x - g.cx) / g.rx, (y - g.cy) / g.ry); d = Math.abs(e - 1) * Math.min(g.rx, g.ry * 3); }
+      else d = segDist(x, y, g.a, g.b);
+      if (d < bd) { bd = d; best = t; }
     }
     return best;
   }
@@ -155,7 +190,19 @@ export class StageView {
     }
     if (!this.editable) return;
     const fx = this.hit(p);
-    if (!fx) { this.select([]); return; }
+    if (!fx) {
+      const t = this.hitTruss(p);
+      this.select([]);
+      this.trussSel = t ? t.id : null;
+      this.onTruss && this.onTruss(this.trussSel);
+      if (t) {
+        const hung = (this.fixtures || []).filter((f) => f.stage && f.stage.truss === t.id);
+        const towers = (this.stage.trusses || []).filter((x) => x.under === t.id).map((x) => ({ t: x, start: { ...x } }));
+        this.trussDrag = { t, px: p.x, py: p.y, start: { ...t }, towers, fixtures: hung.map((f) => ({ fx: f, start: { ...f.stage } })), moved: false };
+      }
+      return;
+    }
+    if (this.trussSel) { this.trussSel = null; this.onTruss && this.onTruss(null); }
     if (e.shiftKey || e.metaKey || e.ctrlKey) {
       const ids = new Set(this.selected);
       if (ids.has(fx.id)) ids.delete(fx.id); else ids.add(fx.id);
@@ -177,13 +224,24 @@ export class StageView {
       this.onAim(this.aimDrag.fx, this.toWorld({ x: Math.max(0, Math.min(1, p.x)), y: Math.max(0, Math.min(1, p.y)) }), 'move');
       return;
     }
+    if (this.trussDrag) {
+      const p = this.pos(e), d = this.trussDrag;
+      let dx = p.x - d.px, dy = d.t.type === 'tower' ? 0 : p.y - d.py;
+      if (this.snap !== e.shiftKey) { dx = Math.round((d.start.x + dx) * STAGE_GRID) / STAGE_GRID - d.start.x; dy = Math.round((d.start.y + dy) * STAGE_GRID) / STAGE_GRID - d.start.y; }
+      d.t.x = Math.max(0, Math.min(1, d.start.x + dx));
+      d.t.y = Math.max(0.01, Math.min(0.98, d.start.y + dy));
+      for (const tw of d.towers) tw.t.x = Math.max(0, Math.min(1, tw.start.x + dx));
+      for (const { fx, start } of d.fixtures) { fx.stage.x = Math.max(0.01, Math.min(0.99, start.x + dx)); fx.stage.y = Math.max(0.02, Math.min(0.98, start.y + dy)); }
+      d.moved = true;
+      return;
+    }
     if (!this.drag) return;
     const p = this.pos(e);
     const W = this.canvas.clientWidth || 1, H = this.canvas.clientHeight || 1;
     const d = this.drag;
     const lead = d.starts.find((s) => s.fx === d.fx).start;
     let nx = Math.max(0.01, Math.min(0.99, lead.x + p.x - d.px));
-    let ny = Math.max(0.02, Math.min(0.95, lead.y + p.y - d.py));
+    let ny = Math.max(0.02, Math.min(0.98, lead.y + p.y - d.py));
     const snapGrid = this.snap !== e.shiftKey; // Shift flips snapping for this drag
     if (snapGrid) { nx = Math.round(nx * STAGE_GRID) / STAGE_GRID; ny = Math.round(ny * STAGE_GRID) / STAGE_GRID; }
     const lines = { x: [], y: [] };
@@ -203,13 +261,44 @@ export class StageView {
     const dx = nx - lead.x, dy = ny - lead.y;
     for (const { fx, start } of d.starts) {
       fx.stage.x = Math.max(0.01, Math.min(0.99, start.x + dx));
-      fx.stage.y = Math.max(0.02, Math.min(0.95, start.y + dy));
+      fx.stage.y = Math.max(0.02, Math.min(0.98, start.y + dy));
+      // dropped below the floor line: it stands on the floor, and how far down sets how far downstage
+      const fl = (this.stage && this.stage.floor) ?? 0.86;
+      if (fx.stage.y > fl) { fx.stage.z = Math.min(1, (fx.stage.y - fl) / (1 - fl)); if (fx.stage.mount === 'hang') delete fx.stage.mount; }
     }
+    this.snapToTrusses(d.starts.map((x) => x.fx));
     this.guideLines = lines.x.length || lines.y.length ? lines : null;
     d.moved = true;
   }
 
+  // A light dragged onto a truss hangs on it (and moves with it); dragged away, it comes off.
+  snapToTrusses(list) {
+    const trusses = (this.stage && this.stage.trusses) || [];
+    if (!trusses.length) return;
+    const W = this.canvas.clientWidth, H = this.canvas.clientHeight;
+    for (const fx of list) {
+      const s = fx.stage, x = s.x * W, y = s.y * H;
+      let hit = null, best = 12;
+      for (const t of trusses) {
+        const g = this.trussScreen(t);
+        if (g.rx) { if (Math.abs(x - g.cx) <= g.rx) { const ty = g.cy + g.ry * Math.sqrt(Math.max(0, 1 - ((x - g.cx) / g.rx) ** 2)); if (Math.abs(y - ty) < best) { best = Math.abs(y - ty); hit = { t, y: ty }; } } continue; }
+        if (t.type === 'tower') { if (Math.abs(x - g.a[0]) < 10 && y <= g.a[1] && y >= g.b[1]) hit = hit || { t, y, x: g.a[0] }; continue; }
+        const [a, b] = g.a[0] <= g.b[0] ? [g.a, g.b] : [g.b, g.a];
+        if (x < a[0] - 6 || x > b[0] + 6) continue;
+        const ty = Math.abs(b[0] - a[0]) < 1 ? a[1] : a[1] + ((x - a[0]) / (b[0] - a[0])) * (b[1] - a[1]);
+        if (Math.abs(y - (ty + 8)) < best) { best = Math.abs(y - (ty + 8)); hit = { t, y: ty + 8 }; }
+      }
+      if (hit) { s.truss = hit.t.id; s.y = hit.y / H; if (hit.x != null) s.x = hit.x / W; delete s.mount; }
+      else if (s.truss) delete s.truss;
+    }
+  }
+
   up() {
+    if (this.trussDrag) {
+      const d = this.trussDrag; this.trussDrag = null;
+      if (d.moved && this.onTrussMove) this.onTrussMove({ truss: d.t, start: d.start, fixtures: d.fixtures, towers: d.towers });
+      return;
+    }
     if (this.aimDrag) { const fx = this.aimDrag.fx; this.aimDrag = null; this.onAim(fx, null, 'end'); return; }
     if (this.drag && this.drag.moved) this.onMove && this.onMove(this.drag.starts);
     this.drag = null;
@@ -250,6 +339,7 @@ export class StageView {
       if (L.intensity > 0.01) lights.push(geo);
     }
     if (realistic) this.lightSet(g, lights, stage, W, H, floorY, unit);
+    this.drawTrusses(g, stage);
 
     // beams (additive)
     g.globalCompositeOperation = 'lighter';
@@ -292,22 +382,13 @@ export class StageView {
       const s = fx.stage;
       const x = s.x * W, y = s.y * H;
       const lit = `rgb(${(L.rgb[0] * L.intensity + 25 * (1 - L.intensity)) | 0},${(L.rgb[1] * L.intensity + 25 * (1 - L.intensity)) | 0},${(L.rgb[2] * L.intensity + 28 * (1 - L.intensity)) | 0})`;
-      g.fillStyle = '#2b2f38';
       const isSel = fx.id === this.selectedId || this.selected.has(fx.id);
-      g.strokeStyle = fx.id === this.selectedId ? '#ffffff' : isSel ? '#d4a800' : '#555c69';
-      g.lineWidth = isSel ? 2 : 1;
-      if (s.shape === 'bar') {
-        g.fillRect(x - 22, y - 5, 44, 10); g.strokeRect(x - 22, y - 5, 44, 10);
-        g.fillStyle = lit; g.fillRect(x - 19, y - 2, 38, 4);
-      } else {
-        const r = s.shape === 'blinder' ? 10 : s.shape === 'mover' ? 9 : 7;
-        g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); g.stroke();
-        g.fillStyle = lit; g.beginPath(); g.arc(x, y, r - 3, 0, Math.PI * 2); g.fill();
-      }
+      const edge = fx.id === this.selectedId ? '#ffffff' : isSel ? '#d4a800' : '#6a717e';
+      const top = drawFixtureIcon(g, s.shape || 'par', x, y, lit, edge, isSel ? 2 : 1, mountOf(s, stage) === 'floor');
       g.lineWidth = 1;
       if (stage.showLabels !== false) {
         g.fillStyle = '#9aa3b2';
-        g.fillText(fx.name, x, y - 13);
+        g.fillText(fx.name, x, top - 4);
       }
     }
     this.drawAimMarkers(g);
@@ -505,4 +586,102 @@ function shade(hex, amt) {
   const n = parseInt((hex || '#000000').slice(1), 16);
   const f = (v) => Math.max(0, Math.min(255, v + amt));
   return `rgb(${f((n >> 16) & 255)},${f((n >> 8) & 255)},${f(n & 255)})`;
+}
+
+function segDist(x, y, a, b) {
+  const vx = b[0] - a[0], vy = b[1] - a[1];
+  const l2 = vx * vx + vy * vy || 1;
+  const t = Math.max(0, Math.min(1, ((x - a[0]) * vx + (y - a[1]) * vy) / l2));
+  return Math.hypot(x - (a[0] + t * vx), y - (a[1] + t * vy));
+}
+
+// A lattice between two points: two chords and zig-zag bracing (pipes are a single line).
+function lattice(g, a, b, th, type, col) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len, uy = dy / len, nx = -uy * th / 2, ny = ux * th / 2;
+  g.strokeStyle = col;
+  if (type === 'pipe') { g.lineWidth = 2.5; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); return; }
+  g.lineWidth = 1.4;
+  g.beginPath();
+  g.moveTo(a[0] + nx, a[1] + ny); g.lineTo(b[0] + nx, b[1] + ny);
+  g.moveTo(a[0] - nx, a[1] - ny); g.lineTo(b[0] - nx, b[1] - ny);
+  if (type === 'tri') { g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); }
+  g.stroke();
+  g.lineWidth = 0.8;
+  g.beginPath();
+  const step = Math.max(5, th);
+  for (let d = 0, k = 0; d < len; d += step, k++) {
+    const s0 = k % 2 ? 1 : -1;
+    const p0 = [a[0] + ux * d + nx * s0, a[1] + uy * d + ny * s0];
+    const d1 = Math.min(len, d + step);
+    const p1 = [a[0] + ux * d1 - nx * s0, a[1] + uy * d1 - ny * s0];
+    g.moveTo(p0[0], p0[1]); g.lineTo(p1[0], p1[1]);
+  }
+  g.stroke();
+}
+
+StageView.prototype.drawTrusses = function drawTrusses(g, stage) {
+  const list = stage.trusses || [];
+  if (!list.length) return;
+  g.save();
+  g.globalCompositeOperation = 'source-over';
+  for (const t of list) {
+    const sel = this.editable && this.trussSel === t.id;
+    const col = sel ? '#d4a800' : '#8f949c';
+    const geo = this.trussScreen(t);
+    const th = t.type === 'pipe' ? 2 : 7;
+    if (geo.rx) {
+      g.strokeStyle = col; g.lineWidth = 1.4;
+      for (const k of [-th / 2, th / 2]) { g.beginPath(); g.ellipse(geo.cx, geo.cy + k, geo.rx, geo.ry, 0, 0, Math.PI * 2); g.stroke(); }
+      g.lineWidth = 0.8; g.beginPath();
+      for (let i = 0; i < 48; i++) {
+        const a0 = (i / 48) * Math.PI * 2, a1 = ((i + 1) / 48) * Math.PI * 2, s0 = i % 2 ? 1 : -1;
+        g.moveTo(geo.cx + Math.cos(a0) * geo.rx, geo.cy + Math.sin(a0) * geo.ry + (s0 * th) / 2);
+        g.lineTo(geo.cx + Math.cos(a1) * geo.rx, geo.cy + Math.sin(a1) * geo.ry - (s0 * th) / 2);
+      }
+      g.stroke();
+    } else {
+      lattice(g, geo.a, geo.b, th, t.type === 'tower' ? 'box' : t.type, col);
+      if (t.type === 'tower') { g.fillStyle = col; g.fillRect(geo.a[0] - 8, geo.a[1] - 2, 16, 3); }
+    }
+  }
+  g.restore();
+};
+
+// Fixture icons in the 2D view, one look per type. Returns the top of the icon (for the label).
+function drawFixtureIcon(g, shape, x, y, lit, edge, lw, floor) {
+  const body = '#2b2f38';
+  g.lineWidth = lw; g.strokeStyle = edge; g.fillStyle = body;
+  const up = floor ? -1 : 1; // which way the lens faces (down when hung)
+  const rr = (x0, y0, w, h, r) => { g.beginPath(); g.roundRect ? g.roundRect(x0, y0, w, h, r) : g.rect(x0, y0, w, h); };
+  if (shape === 'bar') {
+    rr(x - 24, y - 5, 48, 10, 2); g.fill(); g.stroke();
+    g.fillStyle = lit;
+    for (let i = 0; i < 6; i++) g.fillRect(x - 21 + i * 7.2, y - 2.5, 5.2, 5);
+    return y - 6;
+  }
+  if (shape === 'blinder') {
+    rr(x - 11, y - 11, 22, 22, 3); g.fill(); g.stroke();
+    g.fillStyle = lit;
+    for (const [dx, dy] of [[-5, -5], [5, -5], [-5, 5], [5, 5]]) { g.beginPath(); g.arc(x + dx, y + dy, 3.6, 0, Math.PI * 2); g.fill(); }
+    return y - 12;
+  }
+  if (shape === 'mover') {
+    // base, yoke and head
+    const by = y - up * 11;
+    rr(x - 10, by - 3, 20, 6, 2); g.fill(); g.stroke();
+    g.beginPath(); g.moveTo(x - 8, by + up * 3); g.lineTo(x - 8, y + up * 2); g.moveTo(x + 8, by + up * 3); g.lineTo(x + 8, y + up * 2); g.stroke();
+    g.fillStyle = body; g.beginPath(); g.arc(x, y + up * 2, 6.5, 0, Math.PI * 2); g.fill(); g.stroke();
+    g.fillStyle = lit; g.beginPath(); g.arc(x, y + up * 2, 3.6, 0, Math.PI * 2); g.fill();
+    return Math.min(by - 3, y - 5);
+  }
+  // par (a can) and spot (a longer, narrower can), lens facing the way it points
+  const w = shape === 'spot' ? 9 : 14, h = shape === 'spot' ? 18 : 12;
+  g.beginPath();
+  g.moveTo(x - w / 2 + 1.5, y - up * h / 2); g.lineTo(x + w / 2 - 1.5, y - up * h / 2);
+  g.lineTo(x + w / 2, y + up * h / 2); g.lineTo(x - w / 2, y + up * h / 2); g.closePath();
+  g.fill(); g.stroke();
+  g.strokeStyle = edge; g.beginPath(); g.moveTo(x, y - up * h / 2); g.lineTo(x, y - up * (h / 2 + 4)); g.stroke(); // clamp / stand
+  g.fillStyle = lit; g.beginPath(); g.ellipse(x, y + up * h / 2, w / 2 - 1, 2.6, 0, 0, Math.PI * 2); g.fill();
+  return y - h / 2 - 4;
 }

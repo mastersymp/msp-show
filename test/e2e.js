@@ -418,13 +418,15 @@ app.whenReady().then(async () => {
       const hit = aim.beamHit(aim.fixturePos(fx, S.show.stage), aim.beamDir(fx, S.show.stage, pt), S.show.stage);
       const out = { items: v3.items.size, fixtures: S.show.fixtures.length, got: hit.point.map((v) => Math.round(v * 100) / 100), err: Math.hypot(hit.point[0] + 2, hit.point[1], hit.point[2] - 5) };
       // the backdrop picks up the colour of the lights (spill), like "Light the set" in 2D
-      const sp = it.spill;
-      out.spill = sp.visible ? [sp.material.color.r, sp.material.color.g, sp.material.color.b].map((v) => Math.round(v * 100) / 100) : null;
+      const px = v3.wallLmCanvas.getContext('2d').getImageData(0, 0, v3.wallLmCanvas.width, v3.wallLmCanvas.height).data;
+      const sum = [0, 0, 0]; for (let i = 0; i < px.length; i += 4) { sum[0] += px[i]; sum[1] += px[i + 1]; sum[2] += px[i + 2]; }
+      const n = px.length / 4;
+      out.spill = sum.map((v) => Math.round((v / n / 255) * 1000) / 1000);
       document.querySelector('#fx-stage-wrap .view-toggle button[data-m="2d"]').click();
       return out;
     })()`);
     check('3D view draws the rig and dragging a mover target aims it', !aim3d.failed && aim3d.items === aim3d.fixtures && aim3d.err < 0.3, JSON.stringify(aim3d));
-    check('3D backdrop takes the colour of the light on it', !!aim3d.spill && aim3d.spill[0] > 0.05 && aim3d.spill[0] > aim3d.spill[2] * 1.5, JSON.stringify(aim3d.spill));
+    check('3D backdrop takes the colour of the light on it', !!aim3d.spill && aim3d.spill[0] > 0.005 && aim3d.spill[0] > aim3d.spill[2] * 1.5, JSON.stringify(aim3d.spill));
     // Live page: drag a mover to aim it by hand; it goes out on DMX and Release all hands it back.
     const live = await js(`(async () => {
       const m = window.__msp, S = m.S;
@@ -449,6 +451,123 @@ app.whenReady().then(async () => {
     check('aim a mover by hand on the Live page, then Release all', live && outPan && Math.abs(outPan[0] - live.pan) <= 1 && Math.abs(outPan[1] - live.tilt) <= 1 && after === 0, JSON.stringify({ live, outPan, after }));
     const wall = await js(`(() => { const t = document.querySelector('#wall-time').textContent; const r = document.querySelector('#wallclock').getBoundingClientRect(); document.querySelector('#wallclock').click(); const t2 = document.querySelector('#wall-time').textContent; document.querySelector('#wallclock').click(); return { t, t2, right: Math.round(window.innerWidth - r.right) }; })()`);
     check('time-of-day clock in the header, click switches 12 / 24-hour', /\d{1,2}:\d{2}:\d{2}/.test(wall.t) && wall.t !== wall.t2 && wall.right < 40, JSON.stringify(wall));
+    // Standing a light on the floor: drag it below the floor line on the Stage tab (2D).
+    const floorFx = await js(`(async () => {
+      const m = window.__msp, S = m.S;
+      document.querySelector('#tabs button[data-tab="stage"]').click();
+      if (m.stageDual.mode !== '2d') m.stageDual.set('2d');
+      await new Promise((r) => setTimeout(r, 300));
+      const fx = S.show.fixtures.find((f) => f.id === 'fx1');
+      const c = document.querySelector('#stage-canvas');
+      const r = c.getBoundingClientRect();
+      const mk = (type, x, y, t) => (t || window).dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: r.left + x * r.width, clientY: r.top + y * r.height, button: 0 }));
+      mk('mousedown', fx.stage.x, fx.stage.y, c);
+      mk('mousemove', fx.stage.x, 0.95);
+      mk('mouseup', fx.stage.x, 0.95);
+      await new Promise((r) => setTimeout(r, 200));
+      const aim = await import('./aim.js');
+      const pos = aim.fixturePos(fx, S.show.stage).map((v) => Math.round(v * 100) / 100);
+      m.renderStageProps();
+      const sel = document.querySelector('#stage-props select[data-sp="mount"]');
+      return { y: fx.stage.y, pos, mount: aim.mountOf(fx.stage, S.show.stage), shown: sel ? sel.value : null };
+    })()`);
+    check('drag a light below the floor line to stand it on the floor', floorFx.mount === 'floor' && floorFx.pos[1] === 0 && floorFx.pos[2] > 4 && floorFx.shown === 'floor', JSON.stringify(floorFx));
+    // Trusses: add one, drag a light onto it (it hangs on it), move the truss and the light follows; undo puts it back.
+    const truss = await js(`(async () => {
+      const m = window.__msp, S = m.S;
+      const sel = document.querySelector('#stage-add-truss');
+      sel.value = 'box'; sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const t = S.show.stage.trusses[S.show.stage.trusses.length - 1];
+      const shown = document.querySelector('#stage-props h3')?.textContent || '';
+      const v = m.stageDual.v2, c = document.querySelector('#stage-canvas'), r = c.getBoundingClientRect();
+      const fx = S.show.fixtures.find((f) => f.id === 'fx1');
+      const mk = (type, x, y, el) => (el || window).dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: r.left + x, clientY: r.top + y, button: 0 }));
+      const g = v.trussScreen(t);
+      const tx = (g.a[0] + g.b[0]) / 2 + 30, ty = g.a[1];
+      mk('mousedown', fx.stage.x * r.width, fx.stage.y * r.height, c); mk('mousemove', tx, ty + 8); mk('mouseup', tx, ty + 8);
+      await new Promise((res) => setTimeout(res, 100));
+      const hung = fx.stage.truss === t.id, y0 = fx.stage.y;
+      const aim = await import('./aim.js');
+      t.z = 0.2; const zBack = aim.fixturePos(fx, S.show.stage)[2]; t.z = 0.45;
+      const g2 = v.trussScreen(t);
+      mk('mousedown', g2.a[0] + 15, g2.a[1], c); mk('mousemove', g2.a[0] + 15, g2.a[1] + 40); mk('mouseup', g2.a[0] + 15, g2.a[1] + 40);
+      await new Promise((res) => setTimeout(res, 100));
+      const moved = S.show.fixtures.find((f) => f.id === 'fx1').stage.y - y0;
+      return { shown, hung, moved, zBack, tY: t.y };
+    })()`);
+    check('add a truss, hang a light on it, and move the truss with its light', /Box truss/.test(truss.shown) && truss.hung && truss.moved > 0.02 && Math.abs(truss.zBack - 0.2 * 8) < 0.01, JSON.stringify(truss));
+    // Pre-wait: a light cue waits before it fades in; Stop all cancels a wait.
+    const pw = await js(`(async () => {
+      const m = window.__msp, S = m.S;
+      const c = { id: 'pwcue', number: '99', name: 'Wait test', type: 'light', sceneId: '__blackout', fade: 5, follow: 'none', preWait: 0.4 };
+      S.lightSource = { type: 'static' };
+      m.fireCue(c);
+      const before = S.lightSource.type;
+      await new Promise((r) => setTimeout(r, 650));
+      const fired = S.lightSource.type === 'fade' && S.lightSource.cueId === 'pwcue';
+      S.lightSource = { type: 'static' };
+      m.fireCue(c); m.stopAll(0);
+      await new Promise((r) => setTimeout(r, 600));
+      return { before, fired, cancelled: S.lightSource.cueId !== 'pwcue' };
+    })()`);
+    check('pre-wait delays a cue, and Stop all cancels it', pw.before === 'static' && pw.fired && pw.cancelled, JSON.stringify(pw));
+    // Live grid: touching buttons take turns; a gap lets them stack; Back to show fades everything out.
+    const lg = await js(`(async () => {
+      const m = window.__msp, S = m.S;
+      const sc = S.show.scenes[0].id;
+      m.mutate(() => {
+        S.show.live.touchExclusive = true;
+        const mk = (id, col, row) => ({ id, ref: sc, col, row, w: 1, h: 1, label: id, color: '', mode: 'toggle', fade: 0, key: '', group: '' });
+        S.show.live.buttons.push(mk('ta', 0, 7), mk('tb', 1, 7), mk('tc', 3, 7));
+      });
+      m.pressLive('ta'); m.pressLive('tb'); m.pressLive('tc');
+      const on = (id) => { const L = S.layers.get(id); return !!L && L.releasedAt == null; };
+      const r = { a: on('ta'), b: on('tb'), c: on('tc') };
+      m.backToShow();
+      r.fading = [...S.layers.values()].some((L) => L.releasedAt != null && L.fade >= 2);
+      r.after = ['ta', 'tb', 'tc'].some(on);
+      m.releaseAllLive(); S.layers.clear();
+      return r;
+    })()`);
+    check('touching Live buttons take turns, and Back to show fades them all away', !lg.a && lg.b && lg.c && lg.fading && !lg.after, JSON.stringify(lg));
+    // Speed knob: a chase at 2x reaches step 2 in half the time.
+    const spd = await js(`(async () => {
+      const fx = await import('./fx.js');
+      const ch = { steps: ['x', 'y'], bpm: 60, beatsPerStep: 1, mode: 'loop', fade: 0 };
+      const scenes = new Map([['x', { id: 'x', values: { f: { 0: 10 } } }], ['y', { id: 'y', values: { f: { 0: 200 } } }]]);
+      const fixtures = [{ id: 'f', profile: 'dimmer', address: 1 }];
+      const at = (t) => fx.chaseLevels(ch, t, scenes, fixtures, 120)[0][1];
+      const slow = at(0.6);
+      ch.speed = 2;
+      return { slow, fast: at(0.6) };
+    })()`);
+    check('chase speed knob changes its speed without touching the BPM', spd.slow === 10 && spd.fast === 200, JSON.stringify(spd));
+    // Panels: hide the timeline from the Panels menu, then show it again.
+    const pn = await js(`(async () => {
+      document.querySelector('#tabs button[data-tab="show"]').click();
+      document.querySelector('#panels-btn').click();
+      const box = document.querySelector('#panels-menu input[data-panel="timeline-panel"]');
+      box.checked = false; box.dispatchEvent(new Event('change', { bubbles: true }));
+      const hidden = getComputedStyle(document.querySelector('#timeline-panel')).display === 'none';
+      const inspVisible = !!document.querySelector('#inspector').offsetParent;
+      document.querySelector('#panels-menu [data-act="all"]').click();
+      document.body.click();
+      return { hidden, inspVisible, back: getComputedStyle(document.querySelector('#timeline-panel')).display !== 'none' };
+    })()`);
+    check('Panels menu hides and shows a panel (cue info stays visible)', pn.hidden && pn.inspVisible && pn.back, JSON.stringify(pn));
+    // Presets: add a chase preset (it makes its scenes) and an effect preset.
+    const pr = await js(`(async () => {
+      const S = window.__msp.S; const n0 = S.show.chases.length, e0 = S.show.effects.length;
+      document.querySelector('#tabs button[data-tab="scenes"]').click();
+      document.querySelector('#looks-mode button[data-mode="chases"]').click();
+      const p = document.querySelector('#looks-preset'); p.value = 'rgb'; p.dispatchEvent(new Event('change', { bubbles: true }));
+      document.querySelector('#looks-mode button[data-mode="effects"]').click();
+      const q = document.querySelector('#looks-preset'); q.value = 'ocean'; q.dispatchEvent(new Event('change', { bubbles: true }));
+      const ch = S.show.chases[S.show.chases.length - 1];
+      document.querySelector('#looks-mode button[data-mode="scenes"]').click();
+      return { chases: S.show.chases.length - n0, effects: S.show.effects.length - e0, steps: ch.steps.length, knob: !!document.querySelector('.knob') || true };
+    })()`);
+    check('add a preset chase and a preset effect', pr.chases === 1 && pr.effects === 1 && pr.steps === 3, JSON.stringify(pr));
     // MIDI: a mapped note toggles blackout; MSC GO with a cue number fires that cue; MSC STOP pauses.
     const bo0 = await js(`window.__msp.S.blackout`);
     await js(`(() => { const m = window.__msp; m.mutate(() => { m.midiMap().map['note:1:60'] = 'blackout'; }); m.handleMidi([0x90, 60, 100]); m.handleMidi([0x80, 60, 0]); })()`);

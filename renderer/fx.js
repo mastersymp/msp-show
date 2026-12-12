@@ -23,6 +23,10 @@ export function newEffect(id, name, type = 'rainbow') {
 
 export const beatSeconds = (bpm) => 60 / Math.max(1, Number(bpm) || 120);
 
+// Each chase and effect has its own speed knob (a multiplier, 1 = as set), separate from BPM and tap tempo.
+export const SPEED_MIN = 0.25, SPEED_MAX = 4;
+export const speedOf = (x) => Math.max(SPEED_MIN, Math.min(SPEED_MAX, Number(x && x.speed) || 1));
+
 // Deterministic pseudo-random for "random" chases.
 function hash(n) { let x = Math.imul(n ^ 0x9e3779b9, 0x85ebca6b); x ^= x >>> 13; x = Math.imul(x, 0xc2b2ae35); x ^= x >>> 16; return (x >>> 0) / 4294967296; }
 
@@ -49,7 +53,7 @@ export function chaseLevels(chase, t, scenesById, fixtures, bpm) {
   if (!steps.length) return [];
   const c = { ...chase, steps };
   const stepDur = beatSeconds(chase.useTempo && bpm ? bpm : chase.bpm) * Math.max(0.0625, Number(chase.beatsPerStep) || 1);
-  const pos = Math.max(0, t) / stepDur;
+  const pos = (Math.max(0, t) * speedOf(chase)) / stepDur;
   const raw = Math.floor(pos);
   const frac = pos - raw;
   const cur = stepIndex(c, raw);
@@ -95,7 +99,7 @@ export function applyEffect(look, effect, t, amount, fixtures, bpm) {
   const n = list.length;
   if (!n) return look;
   const cycle = beatSeconds(effect.useTempo && bpm ? bpm : effect.bpm) * Math.max(0.0625, Number(effect.beats) || 1);
-  const phase = (Math.max(0, t) / cycle) % 1;
+  const phase = ((Math.max(0, t) * speedOf(effect)) / cycle) % 1;
   const depth = Math.max(0, Math.min(1, effect.depth ?? 1));
   const spread = Number(effect.spread ?? 1);
   const set1 = (fx, ci, v) => { if (ci < 0) return; const addr = fx.address - 1 + ci; if (addr >= 0 && addr < 512) look[addr] += (v - look[addr]) * a; };

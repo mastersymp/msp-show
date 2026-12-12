@@ -5,6 +5,7 @@
 // scroll to zoom, double-click to reset the view.
 import * as T from './vendor/three.min.js';
 import { fixtureLight, DEFAULT_STAGE } from './stage.js';
+import { trussEnds, trussCentre } from './truss.js';
 import { fixturePos, beamDir, beamHit, beamHalfAngle, stageSize, mountOf, panTiltDegrees, isMover } from './aim.js';
 
 const MAX_SPOTS = 12;   // real spotlights (the rest get a painted pool)
@@ -122,7 +123,7 @@ export class Stage3D {
     this.scene.add(this.ambient);
     this.spots = [];
     for (let i = 0; i < MAX_SPOTS; i++) {
-      const s = new T.SpotLight(0xffffff, 0, 0, 0.3, 0.55, 0);
+      const s = new T.SpotLight(0xffffff, 0, 0, 0.3, 0.9, 1.3); // soft edge, brighter in the middle, falls off with distance
       this.scene.add(s); this.scene.add(s.target);
       this.spots.push(s);
     }
@@ -144,7 +145,13 @@ export class Stage3D {
     this.setKey = key;
     for (const o of [...this.setGroup.children]) { this.setGroup.remove(o); o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); }
     this.scene.background = new T.Color(stage.background || DEFAULT_STAGE.background);
-    const floorMat = new T.MeshStandardMaterial({ color: new T.Color(stage.floorTone || DEFAULT_STAGE.floorTone), roughness: 0.85 });
+    const floorMat = new T.MeshStandardMaterial({ color: new T.Color(stage.floorTone || DEFAULT_STAGE.floorTone), roughness: 0.62, metalness: 0.05 }); // a little sheen, like a stage deck
+    if (!this.floorLm) {
+      const c = document.createElement('canvas'); c.width = 256; c.height = 192;
+      this.floorLmCanvas = c;
+      this.floorLm = new T.CanvasTexture(c);
+    }
+    floorMat.lightMap = this.floorLm; floorMat.lightMapIntensity = 2.4;
     const floor = new T.Mesh(new T.PlaneGeometry(S.w, S.d), floorMat);
     floor.rotation.x = -Math.PI / 2; floor.position.set(0, 0, S.d / 2);
     this.setGroup.add(floor);
@@ -161,6 +168,15 @@ export class Stage3D {
       const aspect = img.naturalWidth / img.naturalHeight, wa = S.w / S.h;
       if (aspect > wa) { tex.repeat.set(wa / aspect, 1); tex.offset.set((1 - wa / aspect) / 2, 0); } else { tex.repeat.set(1, aspect / wa); tex.offset.set(0, (1 - aspect / wa) / 2); }
     } else wallMat = new T.MeshStandardMaterial({ color: new T.Color(stage.wall || DEFAULT_STAGE.wall), roughness: 0.9 });
+    // Light the set: a soft light map of spill, wash and floor bounce on the backdrop,
+    // multiplied by the backdrop's own colour (or image), so colours mix like on a real cyc.
+    if (!this.wallLm) {
+      const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+      this.wallLmCanvas = c;
+      this.wallLm = new T.CanvasTexture(c);
+    }
+    wallMat.lightMap = this.wallLm;
+    wallMat.lightMapIntensity = 4.5;
     const wall = new T.Mesh(new T.PlaneGeometry(S.w, S.h), wallMat);
     wall.position.set(0, S.h / 2, 0); this.setGroup.add(wall);
     // black masking legs at the sides
@@ -175,10 +191,10 @@ export class Stage3D {
   }
 
   buildFixtures(fixtures, stage) {
-    const key = fixtures.map((f) => f.stage ? `${f.id}:${f.stage.shape}:${f.name}:${mountOf(f.stage, stage)}:${f.stage.y.toFixed(3)}:${(f.stage.z ?? '').toString()}:${f.stage.x.toFixed(3)}` : '').join('|') + `|${stage.showLabels !== false}|${JSON.stringify(stage.size || {})}`;
+    const key = fixtures.map((f) => f.stage ? `${f.id}:${f.stage.shape}:${f.name}:${mountOf(f.stage, stage)}:${f.stage.y.toFixed(3)}:${(f.stage.z ?? '').toString()}:${f.stage.x.toFixed(3)}` : '').join('|') + `|${stage.showLabels !== false}|${JSON.stringify(stage.size || {})}|${JSON.stringify(stage.trusses || [])}|${stage.floor}`;
     if (key === this.fxKey) return;
     this.fxKey = key;
-    for (const o of [...this.fxGroup.children]) this.fxGroup.remove(o);
+    for (const o of [...this.fxGroup.children]) { o.traverse((m) => { if (m.userData.dispose) m.geometry.dispose(); }); this.fxGroup.remove(o); }
     for (const it of this.items.values()) it.dispose();
     this.items.clear();
     const labels = stage.showLabels !== false;
@@ -188,7 +204,10 @@ export class Stage3D {
       this.items.set(fx.id, it);
       this.fxGroup.add(it.root);
     }
-    // truss pipes over hung fixtures at the same height and depth
+    const trusses = Array.isArray(stage.trusses) ? stage.trusses : [];
+    for (const t of trusses) this.fxGroup.add(this.makeTruss(t, stage));
+    if (trusses.length) return;
+    // no trusses drawn yet: hint at pipes over hung fixtures at the same height and depth
     const rows = new Map();
     for (const fx of fixtures) {
       if (!fx.stage || mountOf(fx.stage, stage) !== 'hang') continue;
@@ -202,8 +221,61 @@ export class Stage3D {
       const len = r.x1 - r.x0 + 1.2;
       const pipe = new T.Mesh(new T.CylinderGeometry(0.045, 0.045, len, 10), this.trussMat);
       pipe.rotation.z = Math.PI / 2; pipe.position.set((r.x0 + r.x1) / 2, r.y + 0.28, r.z);
+      pipe.userData.dispose = true;
       this.fxGroup.add(pipe);
     }
+  }
+
+  // A truss piece as tubes: chords plus zig-zag lacing, like real aluminium truss.
+  makeTruss(t, stage) {
+    const g = new T.Group();
+    const mat = this.trussMat;
+    const tube = (a, b, r) => {
+      const A = new T.Vector3(...a), B = new T.Vector3(...b);
+      const len = A.distanceTo(B); if (len < 1e-4) return;
+      const m = new T.Mesh(new T.CylinderGeometry(r, r, len, 8), mat);
+      m.position.copy(A).add(B).multiplyScalar(0.5);
+      m.quaternion.setFromUnitVectors(UP, B.clone().sub(A).normalize());
+      m.userData.dispose = true;
+      g.add(m);
+    };
+    // chords of a lattice running from a to b, laid out in the plane across it
+    const lattice = (a, b, offs, chordR, laceR, step) => {
+      const A = new T.Vector3(...a), B = new T.Vector3(...b);
+      const L = A.distanceTo(B); const n = Math.max(1, Math.round(L / step));
+      const pt = (o, f) => [A.x + (B.x - A.x) * f + o[0], A.y + (B.y - A.y) * f + o[1], A.z + (B.z - A.z) * f + o[2]];
+      for (const o of offs) tube(pt(o, 0), pt(o, 1), chordR);
+      for (let i = 0; i < offs.length; i++) {
+        const o1 = offs[i], o2 = offs[(i + 1) % offs.length];
+        if (offs.length === 2 && i === 1) break;
+        for (let k = 0; k < n; k++) tube(pt(o1, k / n), pt(o2, (k + 1) / n), laceR);
+      }
+    };
+    const s = t.size || 0.3, h = s / 2;
+    if (t.type === 'circle') {
+      const c = trussCentre(t, stage), R = (t.len || 4) / 2, N = 32;
+      const pts = (dy, dr) => Array.from({ length: N + 1 }, (_, i) => { const a = (i / N) * Math.PI * 2; return [c[0] + Math.cos(a) * (R + dr), c[1] + dy, c[2] + Math.sin(a) * (R + dr)]; });
+      const rings = [pts(h, -h), pts(h, h), pts(-h, -h), pts(-h, h)];
+      for (const r of rings) for (let i = 0; i < N; i++) tube(r[i], r[i + 1], 0.025);
+      for (let i = 0; i < N; i++) { tube(rings[0][i], rings[3][i + 1], 0.012); tube(rings[1][i], rings[2][i + 1], 0.012); tube(rings[0][i], rings[1][i], 0.012); tube(rings[2][i], rings[3][i], 0.012); }
+      return g;
+    }
+    const [a, b] = trussEnds(t, stage);
+    if (t.type === 'pipe') { tube(a, b, Math.max(0.02, s / 2)); return g; }
+    if (t.type === 'tower') {
+      const sq = [[-h, 0, -h], [h, 0, -h], [h, 0, h], [-h, 0, h]];
+      lattice(a, b, sq, 0.025, 0.012, s * 1.6);
+      const base = new T.Mesh(new T.BoxGeometry(s * 3, 0.04, s * 3), this.bodyMat);
+      base.position.set(a[0], 0.02, a[2]); base.userData.dispose = true; g.add(base);
+      return g;
+    }
+    // horizontal box or triangle truss: offsets across the run (perpendicular in the floor plane + vertical)
+    const dir = new T.Vector3(b[0] - a[0], 0, b[2] - a[2]).normalize();
+    const side = new T.Vector3(-dir.z, 0, dir.x);
+    const off = (u, v) => [side.x * u, v, side.z * u];
+    const offs = t.type === 'tri' ? [off(-h, h * 0.8), off(h, h * 0.8), off(0, -h)] : [off(-h, h), off(h, h), off(h, -h), off(-h, -h)];
+    lattice(a, b, offs, 0.025, 0.012, s * 1.6);
+    return g;
   }
 
   makeFixture(fx, labels) {
@@ -245,9 +317,6 @@ export class Stage3D {
     const poolGeo = new T.PlaneGeometry(1, 1); geos.push(poolGeo);
     const pool = new T.Mesh(poolGeo, new T.MeshBasicMaterial({ map: this.poolTex, blending: T.AdditiveBlending, depthWrite: false, transparent: true }));
     pool.renderOrder = 1; root.add(pool);
-    // light the set: spill from the beam and bounce off the floor onto the backdrop (like the 2D view)
-    const glowOnWall = () => { const g = new T.PlaneGeometry(1, 1); geos.push(g); const m = new T.Mesh(g, new T.MeshBasicMaterial({ map: this.poolTex, blending: T.AdditiveBlending, depthWrite: false, transparent: true })); m.renderOrder = 1; root.add(m); return m; };
-    const spill = glowOnWall(), bounce = glowOnWall();
     // target ring for movers
     let ring = null, line = null;
     if (isMover(fx)) {
@@ -267,8 +336,8 @@ export class Stage3D {
     const pickables = [];
     root.traverse((o) => { if (o.userData.fx && o.isMesh) pickables.push(o); });
     return {
-      fx, root, head, base, yoke, lens, lensMat, beam, beamMat, glow, pool, spill, bounce, ring, line, label, pickables,
-      dispose() { geos.forEach((g) => g.dispose()); lensMat.dispose(); spill.material.dispose(); bounce.material.dispose(); beamMat.dispose(); glow.material.dispose(); pool.material.dispose(); ring?.material.dispose(); ring?.children[0]?.material.dispose(); line?.material.dispose(); if (label) { label.material.map.dispose(); label.material.dispose(); } },
+      fx, root, head, base, yoke, lens, lensMat, beam, beamMat, glow, pool, ring, line, label, pickables,
+      dispose() { geos.forEach((g) => g.dispose()); lensMat.dispose(); beamMat.dispose(); glow.material.dispose(); pool.material.dispose(); ring?.material.dispose(); ring?.children[0]?.material.dispose(); line?.material.dispose(); if (label) { label.material.map.dispose(); label.material.dispose(); } },
     };
   }
 
@@ -336,28 +405,7 @@ export class Stage3D {
       it.pool.scale.set(rad * 2.6, (rad * 2.6) / cosI, 1); // stretched along the throw
       if (normal === UP) it.pool.rotateZ(-Math.atan2(dir.x, dir.z));
       it.pool.material.color.copy(col).multiplyScalar(I * 0.8);
-      // spill and bounce on the backdrop: what colour the set turns, from the mix of lights on it
-      const realistic = stage.realistic !== false && I > 0.01;
-      it.spill.visible = it.bounce.visible = false;
-      if (realistic) {
-        const S = stageSize(stage);
-        const mid = P.clone().addScaledVector(dir, Math.min(len, S.h * 1.5) * 0.5);
-        const near = 1 / (1 + Math.max(0, mid.z) * 0.22); // further from the wall, less spill on it
-        const sz = Math.max(1.8, Math.min(len, S.h * 1.5) * 1.2);
-        it.spill.visible = true;
-        it.spill.position.set(mid.x, Math.max(0.4, Math.min(S.h - 0.3, mid.y)), 0.015);
-        it.spill.scale.set(sz, sz * 1.15, 1);
-        it.spill.material.color.copy(col).multiply(this.wallTint).multiplyScalar(I * 0.75 * near);
-        if (hit.surface === 'floor') {
-          const bn = 1 / (1 + E.z * 0.3);
-          const bs = Math.max(2.2, rad * 4.5);
-          it.bounce.visible = true;
-          it.bounce.position.set(E.x, Math.min(S.h * 0.4, bs * 0.3), 0.012);
-          it.bounce.scale.set(bs * 1.4, bs, 1);
-          it.bounce.material.color.copy(col).multiply(this.wallTint).multiplyScalar(I * 0.55 * bn);
-        }
-      }
-      if (I > 0.01) lit.push({ it, I, col, P, E, half, air: hit.surface === 'air' });
+      if (I > 0.01) lit.push({ it, I, col, P, E, half, rad, dir: d, surface: hit.surface, air: hit.surface === 'air' });
       if (it.ring) {
         const onSurface = hit.surface !== 'air';
         it.ring.visible = true;
@@ -374,19 +422,107 @@ export class Stage3D {
       }
       if (it.label) it.label.position.set(P.x, P.y + (hang ? 0.62 : -0.45), P.z);
     }
+    this.paintWall(stage, lit);
     // real spotlights for the brightest beams, painted pools for the rest
     lit.sort((a, b) => b.I - a.I);
     this.spots.forEach((s, i) => {
       const l = lit[i];
       if (!l) { s.intensity = 0; return; }
       s.position.copy(l.P); s.target.position.copy(l.E); s.target.updateMatrixWorld();
-      s.angle = Math.min(1.45, l.half * 1.25); s.penumbra = 0.55;
-      s.color.copy(l.col); s.intensity = l.I * LIGHT_GAIN;
+      s.angle = Math.min(1.45, l.half * 1.45); s.penumbra = 0.9;
+      const dist = Math.max(1, l.P.distanceTo(l.E));
+      s.color.copy(l.col); s.intensity = l.I * LIGHT_GAIN * 2.2 * Math.pow(dist, 1.3) / 4;
     });
     for (let i = MAX_SPOTS; i < lit.length; i++) lit[i].it.pool.visible = !lit[i].air;
     this.applyCam();
     this.renderer.render(this.scene, this.camera);
     this.drawReadout();
+  }
+
+  // The backdrop's light map: each lit fixture's beam spills a soft glow on the wall behind
+  // it (less the further downstage it hangs), and pools on the floor bounce light up the
+  // bottom of the wall. Blurred, and added together, so overlapping colours mix.
+  paintWall(stage, lit) {
+    const c = this.wallLmCanvas; if (!c) return;
+    const g = c.getContext('2d');
+    const W = c.width, H = c.height, S = stageSize(stage);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.filter = 'none';
+    g.globalCompositeOperation = 'source-over';
+    g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+    if (stage.realistic !== false) {
+      g.globalCompositeOperation = 'lighter';
+      g.filter = `blur(${Math.round(W / 40)}px)`;
+      const X = (x) => (x / S.w + 0.5) * W, Y = (y) => (1 - y / S.h) * H, R = (m) => (m / S.w) * W;
+      for (const l of lit) {
+        const rgb = `${Math.round(l.col.r * 255)},${Math.round(l.col.g * 255)},${Math.round(l.col.b * 255)}`;
+        const c0 = (a) => `rgba(${rgb},${Math.max(0, Math.min(1, a))})`;
+        const P = l.P, E = l.E;
+        const far = 1 / (1 + Math.max(0, (P.z + Math.max(0, E.z)) / 2) * 0.28); // light far downstage barely reaches the wall
+        const I = l.I * far;
+        // the beam's shape, seen on the wall behind it
+        const x0 = X(P.x), y0 = Y(P.y), x1 = X(E.x), y1 = Y(Math.max(0, E.y));
+        const len = Math.hypot(x1 - x0, y1 - y0) || 1;
+        const nx = -(y1 - y0) / len, ny = (x1 - x0) / len;
+        const hw = Math.max(R(0.25), R(l.rad) * 1.2);
+        const cone = g.createLinearGradient(x0, y0, x1, y1);
+        cone.addColorStop(0, c0(0.55 * I)); cone.addColorStop(1, c0(0.3 * I));
+        g.fillStyle = cone;
+        g.beginPath();
+        g.moveTo(x0 + nx * R(0.15), y0 + ny * R(0.15)); g.lineTo(x0 - nx * R(0.15), y0 - ny * R(0.15));
+        g.lineTo(x1 - nx * hw, y1 - ny * hw); g.lineTo(x1 + nx * hw, y1 + ny * hw); g.closePath(); g.fill();
+        // soft wash around it
+        const mx = (x0 + x1) / 2, my = (y0 + y1) / 2, wr = Math.max(hw * 1.8, len * 0.6);
+        const wash = g.createRadialGradient(mx, my, 0, mx, my, wr);
+        wash.addColorStop(0, c0(0.4 * I)); wash.addColorStop(1, c0(0));
+        g.fillStyle = wash; g.beginPath(); g.arc(mx, my, wr, 0, Math.PI * 2); g.fill();
+        // glow around the lens
+        const gr = R(1.3);
+        const lg = g.createRadialGradient(x0, y0, 0, x0, y0, gr);
+        lg.addColorStop(0, c0(0.45 * I)); lg.addColorStop(1, c0(0));
+        g.fillStyle = lg; g.beginPath(); g.arc(x0, y0, gr, 0, Math.PI * 2); g.fill();
+        // bounce off the floor pool up the bottom of the wall
+        if (l.surface === 'floor') {
+          const bI = l.I / (1 + E.z * 0.35);
+          const br = Math.max(R(2.2), R(l.rad) * 3.2);
+          const bx = X(E.x);
+          const b = g.createRadialGradient(bx, H, 0, bx, H, br);
+          b.addColorStop(0, c0(0.6 * bI)); b.addColorStop(1, c0(0));
+          g.fillStyle = b; g.beginPath(); g.arc(bx, H, br, 0, Math.PI * 2); g.fill();
+        }
+        // a beam that hits the wall: a bright, soft-edged spot
+        if (l.surface === 'wall') {
+          const sr = Math.max(R(0.4), R(l.rad) * 1.3);
+          const sp = g.createRadialGradient(x1, y1, 0, x1, y1, sr);
+          sp.addColorStop(0, c0(0.9 * l.I)); sp.addColorStop(0.6, c0(0.5 * l.I)); sp.addColorStop(1, c0(0));
+          g.fillStyle = sp; g.beginPath(); g.arc(x1, y1, sr, 0, Math.PI * 2); g.fill();
+        }
+      }
+      g.filter = 'none';
+    }
+    this.wallLm.needsUpdate = true;
+    // the floor: a wide, soft glow around every pool, so pools blend into each other
+    const f = this.floorLmCanvas; if (!f) return;
+    const fg = f.getContext('2d');
+    const FW = f.width, FH = f.height;
+    fg.filter = 'none'; fg.globalCompositeOperation = 'source-over';
+    fg.fillStyle = '#000'; fg.fillRect(0, 0, FW, FH);
+    if (stage.realistic !== false) {
+      fg.globalCompositeOperation = 'lighter';
+      fg.filter = `blur(${Math.round(FW / 48)}px)`;
+      // plane UVs: x across, v = 0 at the front edge (rotated plane), so canvas top = back wall
+      const FX = (x) => (x / S.w + 0.5) * FW, FZ = (z) => (z / S.d) * FH, FR = (m) => (m / S.w) * FW;
+      for (const l of lit) {
+        if (l.surface !== 'floor') continue;
+        const rgb = `${Math.round(l.col.r * 255)},${Math.round(l.col.g * 255)},${Math.round(l.col.b * 255)}`;
+        const x = FX(l.E.x), z = FZ(l.E.z), r = Math.max(FR(1.2), FR(l.rad) * 2.6);
+        const gr = fg.createRadialGradient(x, z, 0, x, z, r);
+        gr.addColorStop(0, `rgba(${rgb},${Math.min(1, 0.5 * l.I)})`); gr.addColorStop(0.5, `rgba(${rgb},${Math.min(1, 0.22 * l.I)})`); gr.addColorStop(1, `rgba(${rgb},0)`);
+        fg.fillStyle = gr; fg.beginPath(); fg.arc(x, z, r, 0, Math.PI * 2); fg.fill();
+      }
+      fg.filter = 'none';
+    }
+    this.floorLm.needsUpdate = true;
   }
 
   drawReadout() {
@@ -471,7 +607,8 @@ export class Stage3D {
       this.onSelect && this.onSelect(this.selectedId, [...this.selected]);
       if (this.editable) {
         const pos = fixturePos(p.fx, this.stage);
-        this.fxDrag = { fx: p.fx, start: { ...p.fx.stage }, y: pos[1], moved: false };
+        // Alt-drag raises or lowers it (down to the floor); a plain drag slides it across the stage
+        this.fxDrag = { fx: p.fx, start: { ...p.fx.stage }, y: pos[1], pos, lift: e.altKey, moved: false };
       }
       return;
     }
@@ -486,8 +623,28 @@ export class Stage3D {
       const out = new T.Vector3();
       if (!this.ray(e).ray.intersectPlane(new T.Plane(UP, -this.fxDrag.y), out)) return;
       const s = this.fxDrag.fx.stage;
+      const fl = this.stage.floor ?? 0.86;
+      delete s.truss; // moved off its truss (re-hang it in the 2D view)
+      if (this.fxDrag.lift) {
+        // a vertical plane through the fixture, facing the camera
+        const p0 = new T.Vector3(...this.fxDrag.pos);
+        const n = new T.Vector3().subVectors(this.camera.position, p0).setY(0);
+        if (n.lengthSq() < 1e-6) n.set(0, 0, 1);
+        n.normalize();
+        const hit = new T.Vector3();
+        if (!this.ray(e).ray.intersectPlane(new T.Plane().setFromNormalAndCoplanarPoint(n, p0), hit)) return;
+        const h = Math.max(0, Math.min(S.h, hit.y));
+        const z = Math.max(0, Math.min(1, this.fxDrag.pos[2] / S.d));
+        if (h < 0.15) { s.y = fl + z * (1 - fl); delete s.mount; } // on the floor
+        else { s.y = Math.max(0.02, fl * (1 - h / S.h)); s.z = z; }
+        this.fxDrag.moved = true;
+        return;
+      }
+      if (!this.ray(e).ray.intersectPlane(new T.Plane(UP, -this.fxDrag.y), out)) return;
       s.x = Math.max(0.01, Math.min(0.99, out.x / S.w + 0.5));
-      s.z = Math.max(0, Math.min(1, out.z / S.d));
+      const z = Math.max(0, Math.min(1, out.z / S.d));
+      if (s.y > fl + 0.002) s.y = fl + Math.max(0.01, z) * (1 - fl); // standing on the floor: depth lives in its 2D position
+      else s.z = z;
       this.fxDrag.moved = true;
       return;
     }

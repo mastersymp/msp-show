@@ -4,6 +4,7 @@
 // World axes: x to the right (as the audience sees it), y up from the stage floor,
 // z from the back wall (0) towards the audience (stage depth = front edge).
 import { fixtureChannels } from './engine.js';
+import { trussDepthAt } from './truss.js';
 
 export const DEFAULT_SIZE = { w: 12, d: 8, h: 6 };
 export const DEFAULT_PAN = 540;
@@ -57,13 +58,29 @@ export function heightFrac(s, stage) {
   const floor = (stage && stage.floor) ?? 0.86;
   return clamp((floor - s.y) / floor, 0, 1);
 }
-export const mountOf = (s, stage) => s.mount || (heightFrac(s, stage) > 0.3 ? 'hang' : 'floor');
-export const depthOf = (s, stage) => (s.z != null ? s.z : mountOf(s, stage) === 'hang' ? 0.45 : 0.2);
+const floorLine = (stage) => (stage && stage.floor) ?? 0.86;
+// Below the floor line in the 2D view = standing on the floor (lower down = further downstage).
+export const onFloor = (s, stage) => s.y > floorLine(stage) + 0.002;
+export const mountOf = (s, stage) => (onFloor(s, stage) ? 'floor' : s.mount || (heightFrac(s, stage) > 0.3 ? 'hang' : 'floor'));
+export const depthOf = (s, stage) => {
+  if (onFloor(s, stage)) return Math.min(1, (s.y - floorLine(stage)) / (1 - floorLine(stage)));
+  return s.z != null ? s.z : mountOf(s, stage) === 'hang' ? 0.45 : 0.2;
+};
 
 // Fixture position in metres.
 export function fixturePos(fx, stage) {
   const s = fx.stage, S = stageSize(stage);
-  return [(s.x - 0.5) * S.w, heightFrac(s, stage) * S.h, depthOf(s, stage) * S.d];
+  const X = (s.x - 0.5) * S.w;
+  // hung on a truss: under it, at the truss's depth where it hangs
+  const t = s.truss && stage && Array.isArray(stage.trusses) ? stage.trusses.find((x) => x.id === s.truss) : null;
+  if (t) {
+    const z = trussDepthAt(t, X, stage);
+    if (z != null) {
+      if (t.type === 'tower') return [X, heightFrac(s, stage) * S.h, z + 0.25];
+      return [X, Math.max(0.2, heightFrac({ y: t.y }, stage) * S.h - 0.32), z];
+    }
+  }
+  return [X, heightFrac(s, stage) * S.h, depthOf(s, stage) * S.d];
 }
 
 // Unit vector the beam leaves in. pt = { pan, tilt } (0..1) for movers.

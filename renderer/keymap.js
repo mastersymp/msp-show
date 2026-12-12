@@ -25,6 +25,7 @@ export const ACTIONS = [
   { id: 'sandbox', group: 'Live', label: 'Sandbox on / off', keys: ['KeyS'] },
   { id: 'tapTempo', group: 'Live', label: 'Tap tempo', keys: ['KeyT'] },
   { id: 'releaseLive', group: 'Live', label: 'Release all live buttons', keys: ['KeyX'] },
+  { id: 'backToShow', group: 'Live', label: 'Back to show (fade everything on Live away)', keys: ['Shift+KeyX'] },
   { id: 'tabShow', group: 'Navigation', label: 'Go to Show', keys: ['Mod+Digit1'] },
   { id: 'tabLive', group: 'Navigation', label: 'Go to Live', keys: ['Mod+Digit2'] },
   { id: 'tabScenes', group: 'Navigation', label: 'Go to Scenes & FX', keys: ['Mod+Digit3'] },

@@ -5,13 +5,16 @@ import {
 } from './engine.js';
 import { AudioEngine } from './audio.js';
 import { Timeline, hexA, textOn, isLayer } from './timeline.js';
-import { EFFECT_TYPES, newChase, newEffect, applyChase, applyEffect, applyTimelineLayers, tapTempo, beatSeconds } from './fx.js';
+import { EFFECT_TYPES, newChase, newEffect, applyChase, applyEffect, applyTimelineLayers, tapTempo, beatSeconds, speedOf, SPEED_MIN, SPEED_MAX } from './fx.js';
+import { CHASE_PRESETS, EFFECT_PRESETS, buildChasePreset, buildEffectPreset } from './presets.js';
+import { layoutButtons, firstFree, fits, clusterOf, rowsUsed } from './livegrid.js';
 import { LTC_RATES, parseTimecode, tcAtPosition, formatTc, LtcReader, tcToSeconds, rateInfo, renderLtc } from './ltc.js';
 import { parseMidi, midiKey, describeMidiKey, mscForUs } from './midi.js';
 import { importFixtureFile } from './fixture-import.js';
 import { StageView, SHAPES, DEFAULT_STAGE, defaultPlacement, STAGE_GRID } from './stage.js';
 import { Stage3D } from './stage3d.js';
-import { isMover, panTiltChannels, panTiltValues, readPanTilt, aimAt, panTiltDegrees, panRange, tiltRange, stageSize, mountOf, depthOf } from './aim.js';
+import { TRUSS_TYPES, newTruss, goalpost } from './truss.js';
+import { isMover, panTiltChannels, panTiltValues, readPanTilt, aimAt, panTiltDegrees, panRange, tiltRange, stageSize, mountOf, depthOf, onFloor } from './aim.js';
 import { ACTIONS, WORKS_WHILE_TYPING, mergeKeymap, defaultKeymap, comboFromEvent, findAction, formatCombo } from './keymap.js';
 import { HELP_SECTIONS } from './help.js';
 
@@ -42,7 +45,7 @@ function newShow() {
     scenes: [],
     chases: [],
     effects: [],
-    live: { bpm: 120, columns: 6, buttons: [] },
+    live: { bpm: 120, columns: 6, buttons: [], touchExclusive: true, backFade: 2 },
     settings: {
       output: { type: 'none', serialPath: '', host: '255.255.255.255', universe: 0 },
       audio: { deviceId: '', musicCh: 1, ltcCh: 0, ltcLevelDb: -10, ltcRate: '30' },
@@ -371,7 +374,35 @@ async function go() {
   await fireCue(c);
 }
 
+// Pre-wait and post-wait (like QLab). A cue with a pre-wait counts down before it starts;
+// the post-wait is how long after it the next cue fires (auto-continue: after this one
+// starts; auto-follow: after it ends). Stop all and Panic cancel any waits.
+const waits = new Map(); // cueId -> { kind: 'pre' | 'post', until, timer }
+function startWait(cueId, kind, secs, fn) {
+  cancelWait(cueId, kind);
+  const w = { kind, until: performance.now() + secs * 1000, timer: setTimeout(() => { if (waits.get(`${kind}:${cueId}`) === w) waits.delete(`${kind}:${cueId}`); fn(); }, secs * 1000) };
+  waits.set(`${kind}:${cueId}`, w);
+}
+function cancelWait(cueId, kind) { const k = `${kind}:${cueId}`; const w = waits.get(k); if (w) { clearTimeout(w.timer); waits.delete(k); } }
+function cancelAllWaits() { for (const w of waits.values()) clearTimeout(w.timer); waits.clear(); }
+const waitLeft = (cueId, kind) => { const w = waits.get(`${kind}:${cueId}`); return w ? Math.max(0, (w.until - performance.now()) / 1000) : null; };
+
+function fireNext(c) {
+  const nxt = cues()[cueIndex(c.id) + 1];
+  if (!nxt) return;
+  if (S.selectedCueId === nxt.id) S.selectedCueId = (cues()[cueIndex(nxt.id) + 1] || nxt).id;
+  const post = Math.max(0, Number(c.postWait) || 0);
+  if (post > 0) startWait(c.id, 'post', post, () => fireCue(nxt));
+  else fireCue(nxt);
+}
+
 async function fireCue(c, fromPos) {
+  const pre = Math.max(0, Number(c.preWait) || 0);
+  if (pre > 0 && fromPos == null) { startWait(c.id, 'pre', pre, () => startCue(c)); renderCueListStatus(); return; }
+  return startCue(c, fromPos);
+}
+
+async function startCue(c, fromPos) {
   if (c.type === 'audio') {
     const entry = await ensureLoaded(c);
     if (!entry) return;
@@ -395,17 +426,10 @@ async function fireCue(c, fromPos) {
     flash(c.id);
   }
   if (c.follow === 'continue') {
-    const nxt = cues()[cueIndex(c.id) + 1];
-    if (nxt) {
-      if (S.selectedCueId === nxt.id) S.selectedCueId = (cues()[cueIndex(nxt.id) + 1] || nxt).id;
-      await fireCue(nxt);
-    }
+    fireNext(c);
   } else if (c.follow === 'follow' && c.type !== 'audio') {
     // Light/stop cues "follow" once their fade completes.
-    setTimeout(() => {
-      const nxt = cues()[cueIndex(c.id) + 1];
-      if (nxt) { if (S.selectedCueId === nxt.id) S.selectedCueId = (cues()[cueIndex(nxt.id) + 1] || nxt).id; fireCue(nxt); }
-    }, Math.max(0, Number(c.fade) || 0) * 1000);
+    startWait(c.id, 'fade', Math.max(0, Number(c.fade) || 0), () => fireNext(c));
   }
 }
 
@@ -422,16 +446,11 @@ function onRunEnded(run, why) {
   if (S.lightSource.type === 'timeline' && S.lightSource.cueId === run.cueId) S.lightSource = { type: 'static' };
   renderCueList();
   const c = cueById(run.cueId);
-  if (why === 'ended' && c && c.follow === 'follow') {
-    const nxt = cues()[cueIndex(c.id) + 1];
-    if (nxt) {
-      if (S.selectedCueId === nxt.id) S.selectedCueId = (cues()[cueIndex(nxt.id) + 1] || nxt).id;
-      fireCue(nxt);
-    }
-  }
+  if (why === 'ended' && c && c.follow === 'follow') fireNext(c);
 }
 
 function stopAll(fade) {
+  cancelAllWaits();
   if (chase.reader) chase.hold = true; // don't let incoming timecode restart it until the timecode stops
   for (const run of [...S.runs.values()]) audio.stop(run, fade);
 }
@@ -584,9 +603,14 @@ function applyLiveLayers(out, ctx) {
       continue;
     }
     const ref = b.ref || '';
-    const t = now - L.start;
-    if (ref.startsWith('chase:')) { const ch = ctx.chasesById.get(ref.slice(6)); if (ch) applyChase(out, ch, t, amt, ctx.scenesById, ctx.fixtures, ctx.bpm); }
-    else if (ref.startsWith('fx:')) { const ef = ctx.effectsById.get(ref.slice(3)); if (ef) applyEffect(out, ef, t, amt, ctx.fixtures, ctx.bpm); }
+    // The button's speed knob (and the chase's / effect's own) can change while it runs without it jumping:
+    // keep a clock that runs at the combined speed.
+    const item = ref.startsWith('chase:') ? ctx.chasesById.get(ref.slice(6)) : ref.startsWith('fx:') ? ctx.effectsById.get(ref.slice(3)) : null;
+    const isp = speedOf(item);
+    L.clock = (L.clock || 0) + Math.max(0, now - (L.last ?? L.start)) * speedOf(b) * isp; L.last = now;
+    const t = L.clock / isp;
+    if (ref.startsWith('chase:')) { if (item) applyChase(out, item, t, amt, ctx.scenesById, ctx.fixtures, ctx.bpm); }
+    else if (ref.startsWith('fx:')) { if (item) applyEffect(out, item, t, amt, ctx.fixtures, ctx.bpm); }
     else if (ref) applyTarget(out, targetFor(ref, ctx.scenesById, ctx.fixtures), amt);
   }
   return out;
@@ -598,17 +622,20 @@ function fireLive(id) {
   const now = performance.now() / 1000;
   // Exclusive group: firing one releases the others in the same group.
   if (b.group) for (const [oid, L] of S.layers) { const o = buttonById(oid); if (oid !== id && o && o.group === b.group && L.releasedAt == null) releaseLive(oid); }
+  // Touching buttons take turns (like Lightkey): firing one releases the ones it touches.
+  if (S.show.live.touchExclusive !== false) for (const oid of clusterOf(liveButtons(), id)) if (isLiveOn(oid)) releaseLive(oid);
   S.layers.delete(id); // re-insert so it's applied last (latest wins)
   S.layers.set(id, { start: now, fade: Math.max(0, Number(b.fade) || 0), releasedAt: null });
   markLiveDirty();
 }
 
-function releaseLive(id) {
+function releaseLive(id, outFade) {
   const L = S.layers.get(id);
   if (!L || L.releasedAt != null) return;
   const now = performance.now() / 1000;
   L.relAmount = layerAmount(L, now);
   L.releasedAt = now;
+  if (outFade != null) L.fade = Math.max(L.fade || 0, outFade);
   if (!(L.fade > 0)) S.layers.delete(id);
   markLiveDirty();
 }
@@ -616,6 +643,15 @@ function releaseLive(id) {
 function releaseAllLive() {
   for (const id of [...S.layers.keys()]) releaseLive(id);
   releaseLivePositions();
+}
+
+// Back to show: let go of everything on the Live page and fade smoothly back to whatever the show is doing.
+function backToShow() {
+  const fade = Math.max(0, Number(S.show.live.backFade ?? 2));
+  const had = [...S.layers.values()].some((L) => L.releasedAt == null) || (S.livePos && S.livePos.size);
+  for (const id of [...S.layers.keys()]) releaseLive(id, fade);
+  releaseLivePositions();
+  toast(had ? `Back to show (${fade} s fade)` : 'Already following the show');
 }
 
 // ---------------------------------------------------------------- mover positions set by hand on the Live page
@@ -799,7 +835,7 @@ function renderCueList() {
       <td class="c-name">${esc(c.name)} ${extra} ${missing ? '<span class="warn">file missing</span>' : ''}</td>
       <td class="c-type">${typeLabel}</td>
       <td class="c-dur">${cueDuration(c)}</td>
-      <td class="c-follow">${{ none: '', continue: '↓ with next', follow: '↓ after' }[c.follow || 'none']}</td>
+      <td class="c-follow">${c.preWait > 0 ? `<span class="muted small" title="Pre-wait">⏱${c.preWait}s</span> ` : ''}${{ none: '', continue: '↓ with next', follow: '↓ after' }[c.follow || 'none']}${c.follow && c.follow !== 'none' && c.postWait > 0 ? ` +${c.postWait}s` : ''}</td>
       <td class="c-state"><div class="prog"><div class="bar"></div><span class="ptxt"></span></div></td>
     </tr>`;
   }).join('');
@@ -825,6 +861,10 @@ function renderCueListStatus() {
       const frac = (pos - st) / Math.max(0.01, run.end - st);
       bar.style.width = `${Math.max(0, Math.min(1, frac)) * 100}%`;
       txt.textContent = `${run.paused ? '❚❚ ' : ''}${formatTime(pos, false)} / -${formatTime(run.end - pos, false)}`;
+    } else if (waitLeft(id, 'pre') != null) {
+      bar.style.width = '0'; txt.textContent = `pre-wait ${waitLeft(id, 'pre').toFixed(1)} s`;
+    } else if (waitLeft(id, 'post') != null) {
+      bar.style.width = '0'; txt.textContent = `next in ${waitLeft(id, 'post').toFixed(1)} s`;
     } else if (S.loadingCues.has(id)) {
       bar.style.width = '0'; txt.textContent = 'loading…';
     } else { bar.style.width = '0'; txt.textContent = flashing.has(id) ? 'fired' : ''; }
@@ -879,7 +919,11 @@ function renderInspector() {
       <input data-f="name" class="cname" value="${esc(c.name)}" />
     </div>
     ${body}
-    <div class="grid">${followSel}</div>`;
+    <div class="grid">
+      <label title="How long to wait after GO before this cue starts">Pre-wait <input data-f="preWait" type="number" step="0.1" min="0" value="${c.preWait || 0}" class="num" /> s</label>
+      ${followSel}
+      <label title="With Auto-continue: how long after this cue starts the next one fires. With Auto-follow: how long after it ends.">Post-wait <input data-f="postWait" type="number" step="0.1" min="0" value="${c.postWait || 0}" class="num" ${(c.follow || 'none') === 'none' ? 'disabled' : ''}/> s</label>
+    </div>`;
 }
 
 function sceneOptions(selected, withBlackout = true) {
@@ -1039,6 +1083,13 @@ function setPreview(on) {
 
 function renderScenes() {
   $$('#looks-mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === S.looksMode));
+  const pre = $('#looks-preset');
+  pre.classList.toggle('hidden', S.looksMode === 'scenes');
+  if (S.looksMode !== 'scenes' && pre.dataset.mode !== S.looksMode) {
+    pre.dataset.mode = S.looksMode;
+    const list = S.looksMode === 'chases' ? CHASE_PRESETS : EFFECT_PRESETS;
+    pre.innerHTML = `<option value="">+ Preset…</option>${list.map((p) => `<option value="${p.key}">${esc(p.name)}</option>`).join('')}`;
+  }
   if (S.looksMode === 'chases') { renderChaseList(); renderChaseEditor(); return; }
   if (S.looksMode === 'effects') { renderEffectList(); renderEffectEditor(); return; }
   const list = $('#scene-list');
@@ -1073,6 +1124,7 @@ function renderChaseEditor() {
     <div class="grid">
       <label>Speed <input id="ch-bpm" type="number" min="20" max="300" step="0.1" value="${ch.bpm}" class="num" ${ch.useTempo ? 'disabled' : ''}/> BPM</label>
       <label title="Follow the tap tempo on the Live page"><input id="ch-tempo" type="checkbox" ${ch.useTempo ? 'checked' : ''}/> Follow tap tempo (${liveBpm()} BPM)</label>
+      <label title="Its own speed, on top of the BPM or tap tempo: drag up or down, double-click for 1×">Speed knob <span class="knob-row">${knobHtml(`data-knob="ch" data-id="${ch.id}"`, speedOf(ch))}<span class="muted small knob-bpm" data-bpm="${ch.useTempo ? liveBpm() : ch.bpm}">${Math.round((ch.useTempo ? liveBpm() : ch.bpm) * speedOf(ch) * 10) / 10} BPM</span></span></label>
       <label>Beats per step <select id="ch-beats">${[0.25, 0.5, 1, 2, 4, 8].map((v) => `<option value="${v}" ${Number(ch.beatsPerStep) === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label>Crossfade <input id="ch-fade" type="range" min="0" max="100" value="${Math.round((ch.fade || 0) * 100)}" /> <span>${Math.round((ch.fade || 0) * 100)}%</span></label>
       <label>Order <select id="ch-mode">${[['loop', 'Loop'], ['bounce', 'Bounce'], ['random', 'Random']].map(([v, n]) => `<option value="${v}" ${ch.mode === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
@@ -1088,7 +1140,7 @@ function renderChaseEditor() {
     <div class="grid">
       ${S.show.scenes.length ? `<label>Add step <select id="ch-add-scene">${sceneOptions(S.show.scenes[0].id, false)}</select></label><button id="ch-add">+ Add</button><button id="ch-add-all">Add every scene</button>` : '<span class="muted">Make some scenes first (Scenes tab).</span>'}
     </div>
-    <p class="muted small">Each step lasts ${ch.beatsPerStep} beat${Number(ch.beatsPerStep) === 1 ? '' : 's'} at ${ch.useTempo ? liveBpm() : ch.bpm} BPM (${(beatSeconds(ch.useTempo ? liveBpm() : ch.bpm) * ch.beatsPerStep).toFixed(2)} s). Channels used by any step belong to the chase while it runs.</p>`;
+    <p class="muted small">Each step lasts ${ch.beatsPerStep} beat${Number(ch.beatsPerStep) === 1 ? '' : 's'} at ${ch.useTempo ? liveBpm() : ch.bpm} BPM${speedOf(ch) !== 1 ? `, ${fmtSpeed(speedOf(ch))}` : ''} (${(beatSeconds(ch.useTempo ? liveBpm() : ch.bpm) * ch.beatsPerStep / speedOf(ch)).toFixed(2)} s). Channels used by any step belong to the chase while it runs.</p>`;
 }
 
 function renderEffectList() {
@@ -1115,6 +1167,7 @@ function renderEffectEditor() {
     <div class="grid">
       <label>Speed <input id="ef-bpm" type="number" min="20" max="300" step="0.1" value="${ef.bpm}" class="num" ${ef.useTempo ? 'disabled' : ''}/> BPM</label>
       <label><input id="ef-tempo" type="checkbox" ${ef.useTempo ? 'checked' : ''}/> Follow tap tempo (${liveBpm()} BPM)</label>
+      <label title="Its own speed, on top of the BPM or tap tempo: drag up or down, double-click for 1×">Speed knob <span class="knob-row">${knobHtml(`data-knob="ef" data-id="${ef.id}"`, speedOf(ef))}<span class="muted small knob-bpm" data-bpm="${ef.useTempo ? liveBpm() : ef.bpm}">${Math.round((ef.useTempo ? liveBpm() : ef.bpm) * speedOf(ef) * 10) / 10} BPM</span></span></label>
       <label>One cycle every <select id="ef-beats">${[0.25, 0.5, 1, 2, 4, 8, 16].map((v) => `<option value="${v}" ${Number(ef.beats) === v ? 'selected' : ''}>${v}</option>`).join('')}</select> beats</label>
     </div>
     <div class="grid">
@@ -1368,33 +1421,119 @@ function setIntensity(sc, fxList, val) {
 let liveCapture = null; // button id while recording its key
 
 function newButton(ref) {
-  return { id: uid('lb'), label: '', ref: ref || (S.show.scenes[0] ? S.show.scenes[0].id : '__blackout'), color: '', mode: 'toggle', fade: 0, key: '', group: '' };
+  return { id: uid('lb'), w: 1, h: 1, speed: 1, label: '', ref: ref || (S.show.scenes[0] ? S.show.scenes[0].id : '__blackout'), color: '', mode: 'toggle', fade: 0, key: '', group: '' };
 }
 
 function buttonColor(b) { return b.color || refInfo(b.ref).color || '#888888'; }
 function buttonLabel(b) { return b.label || refInfo(b.ref).name; }
 
+// Row height follows the column width, so a 1 x 1 button keeps its shape whatever the window size.
+function sizeLiveRows() {
+  const grid = $('#live-grid'); if (!grid) return;
+  const cols = Number(S.show.live.columns) || 6;
+  const w = grid.clientWidth - 28;
+  if (w <= 0) return;
+  const cell = (w - 12 * (cols - 1)) / cols;
+  grid.style.gridAutoRows = `${Math.max(48, Math.round(cell / 1.35))}px`;
+}
+
+// A speed knob: drag up / down to change, double-click to go back to 1x. 1x sits at the top.
+function knobHtml(attrs, v, size = '') {
+  const f = (Math.log2(v) - Math.log2(SPEED_MIN)) / (Math.log2(SPEED_MAX) - Math.log2(SPEED_MIN));
+  const a0 = -135, a1 = a0 + f * 270;
+  const pt = (deg) => { const r = (deg - 90) * Math.PI / 180; return `${(18 + 13 * Math.cos(r)).toFixed(2)} ${(18 + 13 * Math.sin(r)).toFixed(2)}`; };
+  const arc = (from, to) => `M ${pt(from)} A 13 13 0 ${Math.abs(to - from) > 180 ? 1 : 0} ${to > from ? 1 : 0} ${pt(to)}`;
+  return `<span class="knob ${size}" ${attrs} title="Speed ${fmtSpeed(v)}: drag up or down, double-click for 1×"><svg viewBox="0 0 36 36"><path class="kt" d="${arc(-135, 135)}"/>${Math.abs(a1) > 0.5 ? `<path class="kv" d="${arc(0, a1)}"/>` : ''}<circle class="kd" cx="${pt(a1).split(' ')[0]}" cy="${pt(a1).split(' ')[1]}" r="2.6"/></svg><b>${fmtSpeed(v)}</b></span>`;
+}
+const fmtSpeed = (v) => `${v >= 1 ? v.toFixed(v >= 2 ? 1 : 2) : v.toFixed(2)}×`.replace('.00×', '×');
+
+function knobTarget(el) {
+  const id = el.dataset.id;
+  if (el.dataset.knob === 'lb') return buttonById(id);
+  if (el.dataset.knob === 'ch') return (S.show.chases || []).find((c) => c.id === id);
+  if (el.dataset.knob === 'ef') return (S.show.effects || []).find((c) => c.id === id);
+  return null;
+}
+function setKnob(el, v) {
+  const tmp = document.createElement('span');
+  tmp.innerHTML = knobHtml('', v, el.classList.contains('small') ? 'small' : '');
+  el.innerHTML = tmp.firstChild.innerHTML; el.title = tmp.firstChild.title;
+  const out = el.parentElement && el.parentElement.querySelector('.knob-bpm');
+  if (out) out.textContent = out.dataset.bpm ? `${Math.round(Number(out.dataset.bpm) * v * 10) / 10} BPM` : '';
+}
+function wireKnobs() {
+  let drag = null;
+  document.addEventListener('mousedown', (e) => {
+    const el = e.target.closest('.knob[data-knob]'); if (!el || e.button !== 0) return;
+    const t = knobTarget(el); if (!t) return;
+    e.preventDefault(); e.stopPropagation();
+    drag = { el, t, y: e.clientY, v0: speedOf(t) };
+  }, true);
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    let v = drag.v0 * 2 ** ((drag.y - e.clientY) / (e.shiftKey ? 240 : 60));
+    v = Math.max(SPEED_MIN, Math.min(SPEED_MAX, v));
+    if (Math.abs(v - 1) < 0.04) v = 1; // a soft detent at 1x
+    drag.t.speed = Math.round(v * 100) / 100; drag.moved = true;
+    setKnob(drag.el, drag.t.speed);
+  });
+  window.addEventListener('mouseup', () => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    if (!d.moved) return;
+    const v = d.t.speed; d.t.speed = d.v0;
+    mutate(() => { d.t.speed = v; }, { render: false });
+  });
+  document.addEventListener('dblclick', (e) => {
+    const el = e.target.closest('.knob[data-knob]'); if (!el) return;
+    const t = knobTarget(el); if (!t) return;
+    e.stopPropagation();
+    mutate(() => { t.speed = 1; }, { render: false });
+    setKnob(el, 1);
+  }, true);
+}
+
 function renderLive() {
   const L = S.show.live;
   $('#live-bpm').value = L.bpm;
+  if (document.activeElement !== $('#back-fade')) $('#back-fade').value = L.backFade ?? 2;
   $('#live-cols').innerHTML = [3, 4, 5, 6, 7, 8, 10].map((n) => `<option value="${n}" ${Number(L.columns) === n ? 'selected' : ''}>${n}</option>`).join('');
   $('#live-edit').checked = S.liveEdit;
   $('#live-edit').closest('label').classList.toggle('on', S.liveEdit);
   $('#live-master').value = Math.round(S.liveMaster * 100);
+  $('#live-touch').checked = L.touchExclusive !== false;
+  const cols = Number(L.columns) || 6;
+  layoutButtons(L.buttons, cols);
   const grid = $('#live-grid');
-  grid.style.gridTemplateColumns = `repeat(${L.columns}, minmax(0, 1fr))`;
-  grid.innerHTML = L.buttons.map((b) => {
+  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  grid.classList.toggle('editing', S.liveEdit);
+  sizeLiveRows();
+  const place = (c, r, w = 1, h = 1) => `grid-column:${c + 1} / span ${w};grid-row:${r + 1} / span ${h}`;
+  const touchOn = L.touchExclusive !== false;
+  let html = '';
+  // In edit mode the empty cells show, so you can see which buttons touch; click one to add a button there.
+  if (S.liveEdit || !L.buttons.length) {
+    const occ = new Set(L.buttons.flatMap((b) => { const o = []; for (let r = b.row; r < b.row + b.h; r++) for (let c = b.col; c < b.col + b.w; c++) o.push(`${c},${r}`); return o; }));
+    const rows = Math.max(rowsUsed(L.buttons) + 1, 2);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) if (!occ.has(`${c},${r}`)) html += `<button class="lcell" data-c="${c}" data-r="${r}" style="${place(c, r)}" title="Add a button here">+</button>`;
+  }
+  html += L.buttons.map((b) => {
     const info = refInfo(b.ref);
     const missing = !refExists(b.ref);
-    return `<button class="lbtn ${isLiveOn(b.id) ? 'on' : ''} ${S.liveEdit && b.id === S.selectedButtonId ? 'sel' : ''} ${missing ? 'missing' : ''}" data-lb="${b.id}" draggable="${S.liveEdit}" style="--c:${buttonColor(b)}">
+    const linked = touchOn && clusterOf(L.buttons, b.id).length > 0;
+    const knob = info.kind === 'chase' || info.kind === 'effect' ? knobHtml(`data-knob="lb" data-id="${b.id}"`, speedOf(b), 'small') : '';
+    return `<button class="lbtn ${isLiveOn(b.id) ? 'on' : ''} ${S.liveEdit && b.id === S.selectedButtonId ? 'sel' : ''} ${missing ? 'missing' : ''}" data-lb="${b.id}" style="--c:${buttonColor(b)};${place(b.col, b.row, b.w, b.h)}">
       <span class="bar" style="background:${buttonColor(b)}"></span>
-      <span class="mode">${b.mode === 'flash' ? 'FLASH' : ''}${b.group ? ` · ${esc(b.group)}` : ''}</span>
+      <span class="mode">${b.mode === 'flash' ? 'FLASH' : ''}${b.group ? ` · ${esc(b.group)}` : ''}${linked ? `<span class="linked" title="Touches other buttons: only one of them is on at a time">⇋</span>` : ''}</span>
       ${b.key ? `<span class="key kbd">${esc(formatCombo(b.key, IS_MAC))}</span>` : ''}
+      ${knob}
       <span class="kind">${missing ? 'missing' : { scene: b.ref === '__blackout' ? 'blackout' : 'scene', chase: 'chase', effect: 'effect' }[info.kind]}</span>
       <span>${esc(buttonLabel(b))}</span>
       <span class="lvl"></span>
+      ${S.liveEdit ? '<span class="rs" title="Drag to resize"></span>' : ''}
     </button>`;
-  }).join('') + (S.liveEdit || !L.buttons.length ? '<button class="lbtn addtile" id="live-add-tile" title="Add a button">+</button>' : '');
+  }).join('');
+  grid.innerHTML = html;
   renderLiveSide();
 }
 
@@ -1413,6 +1552,8 @@ function renderLiveSide() {
           <option value="flash" ${b.mode === 'flash' ? 'selected' : ''}>Flash: on only while held</option>
         </select></label>
         <label>Fade in / out <span><input data-lf="fade" type="number" min="0" step="0.1" value="${b.fade}" class="num" /> s</span></label>
+        <label>Size <span><input data-lf="w" type="number" min="1" max="${Number(S.show.live.columns) || 6}" step="1" value="${b.w || 1}" class="num" /> wide × <input data-lf="h" type="number" min="1" max="8" step="1" value="${b.h || 1}" class="num" /> tall</span></label>
+        ${refInfo(b.ref).kind === 'chase' || refInfo(b.ref).kind === 'effect' ? `<label>Speed <span class="knob-row">${knobHtml(`data-knob="lb" data-id="${b.id}"`, speedOf(b))}<span class="muted small">this button only, on top of the ${refInfo(b.ref).kind}'s own speed</span></span></label>` : ''}
         <label title="Buttons with the same group name replace each other, like radio buttons">Group <input data-lf="group" value="${esc(b.group || '')}" placeholder="none" /></label>
         <label>Key or foot pedal <span>${b.key ? `<span class="kbd">${esc(formatCombo(b.key, IS_MAC))}</span>` : '<span class="muted">none</span>'}
           <button data-act="set-key" class="kbd ${liveCapture === b.id ? 'capturing' : ''}">${liveCapture === b.id ? 'Press a key…' : 'Set'}</button>
@@ -1435,7 +1576,9 @@ function renderLiveSide() {
     <h3>How it works</h3>
     <p class="muted small">Drag a moving head (or its target ring) on the stage view to aim it by hand. It holds that position over everything until you release it or press <b>Release all</b>.</p>
     <p class="muted small">Live buttons sit on top of whatever the cue list or song timeline is doing. The last button you fire wins where two use the same channels. Release a button to hand those channels back.</p>
-    <p class="muted small">Tick <b>Edit buttons</b> to add, change, colour, reorder (drag) and set keys or a foot pedal for buttons. <b>TAP</b> (or T) sets the tempo for chases and effects that follow tap tempo. <b>Release all</b> (X) clears every live button.</p>`;
+    <p class="muted small">${S.show.live.touchExclusive !== false ? '<b>Touching buttons take turns:</b> buttons side by side or one above the other (⇋) work as a group, so only one of them is on at a time. Leave an empty cell between buttons you want to stack.' : 'Tick <b>Touching buttons take turns</b> to make buttons that touch work as a group, so only one of them is on at a time.'}</p>
+    <p class="muted small">Chase and effect buttons have a speed knob: drag it up or down (double-click for 1×). It works on top of the chase's own speed and the tap tempo.</p>
+    <p class="muted small">Tick <b>Edit buttons</b> to add (click an empty cell), move (drag), resize (drag the corner), colour and set keys or a foot pedal for buttons. <b>TAP</b> (or T) sets the tempo for chases and effects that follow tap tempo. <b>Release all</b> (X) clears every live button. <b>Back to show</b> (⇧X) lets go of every button and hand-aimed mover and fades back to the show over the time next to it.</p>`;
 }
 
 function updateLiveUi() {
@@ -1469,44 +1612,66 @@ function captureLiveKey(e) {
 
 function wireLive() {
   const grid = $('#live-grid');
+  // Which grid cell is under the pointer.
+  const cellAt = (e) => {
+    const r = grid.getBoundingClientRect(), cols = Number(S.show.live.columns) || 6;
+    const rowH = parseFloat(grid.style.gridAutoRows) || 100;
+    const cw = (grid.clientWidth - 28 - 12 * (cols - 1)) / cols;
+    const x = e.clientX - r.left - 14, y = e.clientY - r.top - 14 + grid.scrollTop;
+    return { c: Math.max(0, Math.min(cols - 1, Math.floor(x / (cw + 12)))), r: Math.max(0, Math.floor(y / (rowH + 12))), cols };
+  };
   grid.addEventListener('mousedown', (e) => {
     const el = e.target.closest('.lbtn[data-lb]');
     if (!el || e.button !== 0) return;
-    if (S.liveEdit) { S.selectedButtonId = el.dataset.lb; renderLive(); return; }
-    pressLive(el.dataset.lb);
     const id = el.dataset.lb;
+    if (S.liveEdit) {
+      // Edit mode: click selects; drag moves it to another free place; the corner handle resizes it.
+      const b = buttonById(id); if (!b) return;
+      if (S.selectedButtonId !== id) { S.selectedButtonId = id; renderLive(); }
+      const resize = !!e.target.closest('.rs');
+      const start = cellAt(e), orig = { col: b.col, row: b.row, w: b.w, h: b.h };
+      const btnEl = () => grid.querySelector(`.lbtn[data-lb="${id}"]`);
+      let moved = false;
+      const mv = (ev) => {
+        const c = cellAt(ev);
+        let n = { ...orig };
+        if (resize) { n.w = Math.max(1, orig.w + c.c - start.c); n.h = Math.max(1, Math.min(8, orig.h + c.r - start.r)); }
+        else { n.col = Math.max(0, Math.min(c.cols - orig.w, orig.col + c.c - start.c)); n.row = Math.max(0, orig.row + c.r - start.r); }
+        if (n.col === b.col && n.row === b.row && n.w === b.w && n.h === b.h) return;
+        if (!fits(liveButtons(), id, n.col, n.row, n.w, n.h, c.cols)) return;
+        Object.assign(b, n); moved = true;
+        const be = btnEl(); if (be) { be.style.gridColumn = `${n.col + 1} / span ${n.w}`; be.style.gridRow = `${n.row + 1} / span ${n.h}`; be.classList.add('moving'); }
+      };
+      const up = () => {
+        window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up);
+        if (!moved) return;
+        const end = { col: b.col, row: b.row, w: b.w, h: b.h };
+        Object.assign(b, orig);
+        mutate(() => { const x = buttonById(id); if (x) Object.assign(x, end); }, { render: false });
+        renderLive();
+      };
+      window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+      return;
+    }
+    pressLive(id);
     const up = () => { unpressLive(id); window.removeEventListener('mouseup', up); };
     window.addEventListener('mouseup', up);
   });
   grid.addEventListener('click', (e) => {
-    if (e.target.closest('#live-add-tile')) addLiveButton();
+    const cell = e.target.closest('.lcell');
+    if (cell) addLiveButton({ col: Number(cell.dataset.c), row: Number(cell.dataset.r) });
   });
-  // drag to reorder (edit mode)
-  let dragId = null;
-  grid.addEventListener('dragstart', (e) => { const el = e.target.closest('.lbtn[data-lb]'); if (!el || !S.liveEdit) return; dragId = el.dataset.lb; e.dataTransfer.effectAllowed = 'move'; });
-  grid.addEventListener('dragover', (e) => { if (!dragId) return; e.preventDefault(); $$('.lbtn.dragover', grid).forEach((x) => x.classList.remove('dragover')); const el = e.target.closest('.lbtn[data-lb]'); if (el) el.classList.add('dragover'); });
-  grid.addEventListener('drop', (e) => {
-    e.preventDefault();
-    const el = e.target.closest('.lbtn[data-lb]');
-    if (dragId && el && el.dataset.lb !== dragId) {
-      mutate(() => {
-        const arr = liveButtons();
-        const from = arr.findIndex((b) => b.id === dragId);
-        const to = arr.findIndex((x) => x.id === el.dataset.lb);
-        const [b] = arr.splice(from, 1);
-        arr.splice(to, 0, b);
-      }, { render: false });
-    }
-    dragId = null; renderLive();
-  });
-  grid.addEventListener('dragend', () => { dragId = null; $$('.lbtn.dragover', grid).forEach((x) => x.classList.remove('dragover')); });
+  new ResizeObserver(() => sizeLiveRows()).observe(grid);
+  $('#live-touch').addEventListener('change', (e) => { mutate(() => { S.show.live.touchExclusive = e.target.checked; }, { render: false }); renderLive(); });
 
-  $('#live-add').addEventListener('click', addLiveButton);
+  $('#live-add').addEventListener('click', () => addLiveButton());
   $('#tap-btn').addEventListener('mousedown', (e) => { e.preventDefault(); tap(); });
   $('#release-all').addEventListener('click', releaseAllLive);
+  $('#back-to-show').addEventListener('click', backToShow);
+  $('#back-fade').addEventListener('change', (e) => { mutate(() => { S.show.live.backFade = Math.max(0, Math.min(30, Number(e.target.value) || 0)); }, { render: false }); });
   $('#live-master').addEventListener('input', (e) => { S.liveMaster = e.target.value / 100; });
   $('#live-bpm').addEventListener('change', (e) => { mutate(() => { S.show.live.bpm = Math.max(20, Math.min(300, Number(e.target.value) || 120)); }, { render: false }); S.beatAnchor = performance.now() / 1000; });
-  $('#live-cols').addEventListener('change', (e) => { mutate(() => { S.show.live.columns = Number(e.target.value); }, { render: false }); renderLive(); });
+  $('#live-cols').addEventListener('change', (e) => { mutate(() => { S.show.live.columns = Number(e.target.value); layoutButtons(liveButtons(), S.show.live.columns); }, { render: false }); renderLive(); });
   $('#live-edit').addEventListener('change', (e) => { S.liveEdit = e.target.checked; if (S.liveEdit && !S.selectedButtonId && liveButtons()[0]) S.selectedButtonId = liveButtons()[0].id; liveCapture = null; renderLive(); });
 
   const side = $('#live-side');
@@ -1515,6 +1680,14 @@ function wireLive() {
     if (!b || !f) return;
     let v = e.target.value;
     if (f === 'fade') v = Math.max(0, Number(v) || 0);
+    if (f === 'w' || f === 'h') {
+      const cols = Number(S.show.live.columns) || 6, n = Math.max(1, Math.min(f === 'w' ? cols : 8, Math.round(Number(v) || 1)));
+      const w = f === 'w' ? n : b.w, h = f === 'h' ? n : b.h;
+      let col = Math.min(b.col, cols - w), row = b.row;
+      if (!fits(liveButtons(), b.id, col, row, w, h, cols)) { toast('No room there: move it or the buttons around it first', 'error'); renderLiveSide(); return; }
+      mutate(() => { Object.assign(b, { w, h, col, row }); }, { render: false });
+      renderLive(); return;
+    }
     if (f === 'label' || f === 'group') v = v.trim();
     mutate(() => { b[f] = v; }, { render: false });
     renderLive();
@@ -1530,17 +1703,21 @@ function wireLive() {
     if (act === 'midi-learn') { const a = `live:${b.id}`; midi.learn = midi.learn === a ? null : a; if (midi.learn) startMidi(); renderLiveSide(); }
     if (act === 'midi-clear') { mutate(() => { for (const k of midiKeysFor(`live:${b.id}`)) delete midiMap().map[k]; }, { render: false }); renderLiveSide(); }
     if (act === 'color-auto') { mutate(() => { b.color = ''; }, { render: false }); renderLive(); }
-    if (act === 'dup') { mutate(() => { const c = { ...b, id: uid('lb'), key: '' }; liveButtons().splice(liveButtons().indexOf(b) + 1, 0, c); S.selectedButtonId = c.id; }, { render: false }); renderLive(); }
+    if (act === 'dup') { mutate(() => { const c = { ...b, id: uid('lb'), key: '' }; Object.assign(c, firstFree(liveButtons(), Number(S.show.live.columns) || 6, b.w, b.h)); liveButtons().splice(liveButtons().indexOf(b) + 1, 0, c); S.selectedButtonId = c.id; }, { render: false }); renderLive(); }
     if (act === 'del') { releaseLive(b.id); mutate(() => { const i = liveButtons().indexOf(b); liveButtons().splice(i, 1); S.selectedButtonId = (liveButtons()[i] || liveButtons()[i - 1] || {}).id || null; }, { render: false }); renderLive(); }
   });
 }
 
-function addLiveButton() {
+function addLiveButton(at) {
   // Suggest the next scene/chase/effect that doesn't have a button yet.
   const used = new Set(liveButtons().map((b) => b.ref));
   const all = [...S.show.scenes.map((s) => s.id), ...S.show.chases.map((c) => `chase:${c.id}`), ...S.show.effects.map((f) => `fx:${f.id}`), '__blackout'];
   const ref = all.find((r) => !used.has(r)) || all[0];
-  mutate(() => { const b = newButton(ref); liveButtons().push(b); S.selectedButtonId = b.id; }, { render: false });
+  mutate(() => {
+    const b = newButton(ref);
+    Object.assign(b, at && at.col != null ? at : firstFree(liveButtons(), Number(S.show.live.columns) || 6));
+    liveButtons().push(b); S.selectedButtonId = b.id;
+  }, { render: false });
   S.liveEdit = true;
   renderLive();
 }
@@ -1738,7 +1915,7 @@ async function renderSettings() {
         <div id="out-enttec" class="${o.type === 'enttec' ? '' : 'hidden'}">
           <label>USB port <select id="out-serial">
             <option value="">— choose —</option>
-            ${ports.map((p) => `<option value="${esc(p.path)}" ${p.path === o.serialPath ? 'selected' : ''}>${esc(p.path)}${p.manufacturer ? ` (${esc(p.manufacturer)})` : ''}${p.likelyEnttec ? ' ★' : ''}</option>`).join('')}
+            ${ports.map((p) => `<option value="${esc(p.path)}" ${p.path === o.serialPath ? 'selected' : ''}>${p.name ? `${esc(p.name)} · ` : ''}${esc(basename(p.path))}${!p.name && p.manufacturer ? ` (${esc(p.manufacturer)})` : ''}${p.likelyEnttec ? ' ★' : ''}</option>`).join('')}
           </select></label> <button id="out-rescan" class="link">Rescan</button>
           <p class="muted small">On a Mac use the <b>cu.usbserial-…</b> port. ★ marks FTDI-based devices such as the ultraDMX Micro / Pro and Enttec Pro.</p>
         </div>
@@ -1818,7 +1995,10 @@ async function renderSettings() {
       <p class="muted small">Audio cue playback, DMX lighting synced to the playhead, and SMPTE LTC. <button class="link" id="open-help">Open the How to Use guide</button></p>
       <p class="muted small">The fixture library comes from the Open Fixture Library, open-fixture-library.org (MIT licence).</p>
       <label><input type="checkbox" id="pref-checkUpdates" ${P.checkUpdates !== false ? 'checked' : ''}/> Tell me when a new version is available</label>
-      <p><button id="check-updates">Check for updates now</button> <span id="update-msg" class="muted small"></span></p>`)}
+      <p><button id="check-updates">Check for updates now</button> <span id="update-msg" class="muted small"></span></p>
+      <h3>Support StageQ</h3>
+      <p class="muted small">StageQ is free. If it helps your shows, you can support it with a PayPal donation.</p>
+      <p><button data-ext="https://paypal.me/OJSymister">Donate in US dollars</button> <button data-ext="https://paypal.me/OSymister">Donate in Jamaican dollars</button></p>`)}
     </div>
     </div>`;
   updateOutStatus();
@@ -1860,11 +2040,12 @@ function updateOutStatus() {
   const dot = $('#outstatus .dot');
   let text = 'No DMX output', cls = '';
   if (st && st.type !== 'none' && st.type) {
-    const what = { enttec: `USB ${basename(o.serialPath)}`, artnet: `Art-Net ${o.host} u${o.universe}`, sacn: `sACN u${o.universe}` }[st.type];
+    const what = { enttec: st.deviceName || `USB ${basename(o.serialPath)}`, artnet: `Art-Net ${o.host} u${o.universe}`, sacn: `sACN u${o.universe}` }[st.type];
     if (st.error) { text = `${what}: ${st.error}`; cls = 'err'; } else { text = what; cls = 'ok'; }
   }
   dot.className = `dot ${cls}`;
   $('#outstatus-text').textContent = text;
+  $('#outstatus').title = st && st.type === 'enttec' ? `DMX output: ${st.deviceName ? `${st.deviceName}, ` : ''}port ${o.serialPath}` : 'DMX output';
   if ($('#out-msg')) $('#out-msg').textContent = st ? (st.error ? st.error : (st.type !== 'none' ? 'Connected' : '')) : '';
 }
 
@@ -1887,7 +2068,7 @@ function renderAll() {
 const MIDI_ACTIONS = [
   ['go', 'GO'], ['panic', 'Panic'], ['pause', 'Pause / resume all audio'], ['stopAll', 'Fade out all audio'],
   ['blackout', 'Blackout on / off'], ['house', 'House lights on / off'], ['standbyUp', 'Move standby up'],
-  ['standbyDown', 'Move standby down'], ['tapTempo', 'Tap tempo'], ['releaseLive', 'Release all live buttons'],
+  ['standbyDown', 'Move standby down'], ['tapTempo', 'Tap tempo'], ['releaseLive', 'Release all live buttons'], ['backToShow', 'Back to show'],
   ['sandbox', 'Sandbox on / off'], ['gm', 'Grand master (CC fader)'], ['liveMaster', 'Live master (CC fader)'],
 ];
 const midi = { access: null, learn: null, last: '', ccState: new Map(), error: '' };
@@ -2208,7 +2389,10 @@ function loadShowData(data, filePath) {
   if (!data || data.format !== 'msp-show') { toast('Not an MSP StageQ show file', 'error'); return; }
   stopAll(0);
   const base = newShow();
-  S.show = { ...base, ...data, chases: data.chases || [], effects: data.effects || [], live: { ...base.live, ...(data.live || {}) }, stage: { ...DEFAULT_STAGE, ...(data.stage || {}) }, settings: { ...base.settings, ...data.settings, output: { ...base.settings.output, ...(data.settings?.output || {}) }, audio: { ...base.settings.audio, ...(data.settings?.audio || {}) } } };
+  S.show = { ...base, ...data, chases: data.chases || [], effects: data.effects || [], live: { ...base.live, ...(data.live || {}) }, stage: { ...DEFAULT_STAGE, ...(data.stage || {}), trusses: Array.isArray(data.stage?.trusses) ? data.stage.trusses : [] }, settings: { ...base.settings, ...data.settings, output: { ...base.settings.output, ...(data.settings?.output || {}) }, audio: { ...base.settings.audio, ...(data.settings?.audio || {}) } } };
+  // Shows from before the button grid: every button touched its neighbours, so don't make them take turns.
+  if (data.live && data.live.touchExclusive === undefined && (data.live.buttons || []).length > 1) S.show.live.touchExclusive = false;
+  layoutButtons(S.show.live.buttons, Number(S.show.live.columns) || 6);
   S.filePath = filePath || null;
   S.dirty = false;
   S.undo = []; S.redo = [];
@@ -2263,6 +2447,7 @@ async function onMenu(cmd) {
     if (r) { loadShowData(r.data, null); S.dirty = true; updateTitle(); toast('Backup opened as an untitled show. Use Save As to keep it.'); }
   }
   else if (cmd === 'check-updates') checkForUpdates(true);
+  else if (cmd === 'support') openHelp('support');
   else if (cmd === 'request-close') {
     if (S.runs.size && prefs.confirmQuit && !confirm('Audio is still playing. Quit MSP StageQ anyway?')) return;
     if (await confirmDiscard()) {
@@ -2305,6 +2490,7 @@ function runAction(id, e) {
       setTlView(tlView === 'info' ? 'wave' : 'info'); return true;
     case 'sandbox': S.sandbox ? leaveSandbox(true) : enterSandbox(); return true;
     case 'releaseLive': releaseAllLive(); return true;
+    case 'backToShow': backToShow(); return true;
     case 'tabScenes': showTab('scenes'); return true;
     case 'tabStage': showTab('stage'); return true;
     case 'tabPatch': showTab('patch'); return true;
@@ -2471,6 +2657,8 @@ function wireEvents() {
   $('#sandbox-discard').addEventListener('click', () => leaveSandbox(false));
   $('#sandbox-rig').addEventListener('change', (e) => { if (S.sandbox) { S.sandbox.toRig = e.target.checked; if (!e.target.checked) S.sandbox.held = Uint8Array.from(S.lastFrame); updateSandboxUi(); } });
   $('#help-close').addEventListener('click', closeHelp);
+  // Support (donation) links: only these exact links open in the browser.
+  document.addEventListener('click', (e) => { const b = e.target.closest('[data-ext]'); if (b) { e.preventDefault(); window.msp.openExternal(b.dataset.ext); } });
   $('#help').addEventListener('click', (e) => {
     if (e.target.id === 'help') closeHelp();
     const id = e.target.dataset.help;
@@ -2636,6 +2824,22 @@ function wireEvents() {
     if (m === 'chases' && !S.selectedChaseId && S.show.chases[0]) S.selectedChaseId = S.show.chases[0].id;
     if (m === 'effects' && !S.selectedEffectId && S.show.effects[0]) S.selectedEffectId = S.show.effects[0].id;
     S.editorStart = performance.now() / 1000;
+    renderScenes();
+  });
+  $('#looks-preset').addEventListener('change', (e) => {
+    const key = e.target.value; e.target.value = '';
+    if (!key) return;
+    if (S.looksMode === 'chases') {
+      const r = buildChasePreset(key, { fixtures: S.show.fixtures, scenes: S.show.scenes, uid, bpm: liveBpm(), colors: SCENE_COLORS });
+      if (!r || !r.chase.steps.length) { toast('Patch some fixtures first: chase presets are made from your rig', 'error'); return; }
+      mutate(() => { S.show.scenes.push(...r.scenes); S.show.chases.push(r.chase); S.selectedChaseId = r.chase.id; }, { render: false });
+      toast(r.scenes.length ? `Added "${r.chase.name}" and ${r.scenes.length} scene${r.scenes.length === 1 ? '' : 's'} for its steps` : `Added "${r.chase.name}"`);
+    } else if (S.looksMode === 'effects') {
+      const ef = buildEffectPreset(key, { uid, bpm: liveBpm() });
+      if (!ef) return;
+      mutate(() => { S.show.effects.push(ef); S.selectedEffectId = ef.id; }, { render: false });
+      toast(`Added "${ef.name}"`);
+    }
     renderScenes();
   });
   $('#scene-new').addEventListener('click', () => {
@@ -2988,8 +3192,44 @@ function renderStage() {
   renderStageProps();
 }
 
+function selectedTruss() {
+  const id = stageView && stageView.trussSel;
+  return id ? (S.show.stage.trusses || []).find((t) => t.id === id) || null : null;
+}
+function selectTruss(id) {
+  if (!stageView) return;
+  stageView.trussSel = id;
+  if (id) { stageSelected = null; stageView.select([]); stageView.trussSel = id; if (stageDual && stageDual.mode === '3d') stageDual.set('2d'); }
+  renderStageProps();
+}
+
+function renderTrussProps(el, t) {
+  const st = S.show.stage, size = stageSize(st), fl = st.floor ?? 0.86;
+  const hung = S.show.fixtures.filter((f) => f.stage && f.stage.truss === t.id).length;
+  const height = Math.round(((fl - t.y) / fl) * size.h * 10) / 10;
+  el.innerHTML = `
+    <h3 style="margin-top:0">${esc(TRUSS_TYPES[t.type] || 'Truss')}</h3>
+    <div class="muted small">${hung ? `${hung} light${hung === 1 ? '' : 's'} hung on it (they move with it)` : 'Drag lights onto it in the 2D view to hang them on it.'}</div>
+    <div class="grid col">
+      ${t.type === 'tower' && t.under && st.trusses.some((x) => x.id === t.under) ? `
+      <label>Tower height <span class="muted">reaches up to its truss</span></label>`
+      : t.type === 'tower' ? `
+      <label>Tower height <span><input data-tp="h" type="number" min="0.5" max="25" step="0.1" value="${t.h}" class="num" /> m</span></label>`
+      : `
+      <label>${t.type === 'circle' ? 'Diameter' : 'Length'} <span><input data-tp="len" type="number" min="0.5" max="40" step="0.5" value="${t.len}" class="num" /> m</span></label>
+      <label>Height above the floor <span><input data-tp="height" type="number" min="0" max="${size.h}" step="0.1" value="${height}" class="num" /> m</span></label>`}
+      <label title="How far it is from the back wall (left) to the front edge of the stage (right)">Downstage <input data-tp="z" type="range" min="0" max="100" value="${Math.round(t.z * 100)}" /> <span>${Math.round(t.z * size.d * 10) / 10} m</span></label>
+      ${t.type === 'tower' || t.type === 'circle' ? '' : `<label title="0° runs across the stage; 90° runs from the back wall to the front">Turn <input data-tp="rot" type="range" min="-90" max="90" value="${t.rot || 0}" /> <span>${t.rot || 0}°</span></label>`}
+      ${t.type === 'pipe' ? '' : `<label>Truss size <select data-tp="size">${[[20, '20 cm'], [30, '30 cm'], [40, '40 cm'], [52, '52 cm']].map(([v, n]) => `<option value="${v}" ${Math.round((t.size || 0.3) * 100) === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`}
+    </div>
+    <div class="row" style="gap:8px;margin-top:10px"><button data-truss="dup">Duplicate</button><button data-truss="delete" class="danger">Delete truss</button></div>
+    <p class="muted small">Drag the truss in the 2D view to move it (its lights come too). Depth and turn show in the 3D view.</p>`;
+}
+
 function renderStageProps() {
   const el = $('#stage-props');
+  const tsel = !stageSelected && selectedTruss();
+  if (tsel) { renderTrussProps(el, tsel); return; }
   const fx = S.show.fixtures.find((f) => f.id === stageSelected);
   const st = S.show.stage;
   const size = stageSize(st);
@@ -3001,7 +3241,8 @@ function renderStageProps() {
         <label>Depth <span><input data-ss="d" type="number" min="2" max="40" step="0.5" value="${size.d}" class="num" /> m</span></label>
         <label>Height <span><input data-ss="h" type="number" min="2" max="25" step="0.5" value="${size.h}" class="num" /> m</span></label>
       </div>
-      <p class="muted small">Used by the 3D view and for where moving heads land. In 3D, drag a fixture to move it across the stage (that sets how far downstage it hangs).</p>`;
+      <p class="muted small">${(st.trusses || []).length ? `${st.trusses.length} truss piece${st.trusses.length === 1 ? '' : 's'}. Click one to change it.` : 'Use <b>Add truss</b> to build your rig: box or triangle truss, pipes, towers, circles or a goalpost.'}</p>
+      <p class="muted small">Used by the 3D view and for where moving heads land. To stand a light on the floor, drag it below the floor line in 2D (lower = further downstage) or choose <i>On the floor</i>. In 3D, drag a fixture to slide it across the stage, or Alt-drag (Option-drag) to raise it or lower it to the floor.</p>`;
     return;
   }
   const s = fx.stage;
@@ -3013,9 +3254,9 @@ function renderStageProps() {
     <div class="grid col">
       <label>Drawn as <select data-sp="shape">${Object.entries(SHAPES).map(([k, n]) => `<option value="${k}" ${s.shape === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       <label>Mounted <select data-sp="mount">
-        <option value="" ${!mount ? 'selected' : ''}>Automatic (${mountOf(s, S.show.stage) === 'hang' ? 'hung' : 'on the floor'})</option>
+        <option value="" ${!mount && !onFloor(s, S.show.stage) ? 'selected' : ''}>Automatic (${mountOf(s, S.show.stage) === 'hang' ? 'hung' : 'on the floor'})</option>
         <option value="hang" ${mount === 'hang' ? 'selected' : ''}>Hung from the truss</option>
-        <option value="floor" ${mount === 'floor' ? 'selected' : ''}>On the floor</option></select></label>
+        <option value="floor" ${mount === 'floor' || onFloor(s, S.show.stage) ? 'selected' : ''}>On the floor</option></select></label>
       <label title="How far it is from the back wall (left) to the front edge of the stage (right)">Downstage <input data-sp="z" type="range" min="0" max="100" value="${Math.round(depthOf(s, S.show.stage) * 100)}" /> <span>${Math.round(depthOf(s, S.show.stage) * size.d * 10) / 10} m</span></label>
       ${mover ? `
       <label title="Which way the beam goes with Pan at its centre value">Pan centre faces <select data-sp="rot">
@@ -3124,6 +3365,19 @@ function wireStage() {
   stageView = new StageView($('#stage-canvas'), {
     editable: true,
     onSelect: (id) => { stageSelected = id; renderStageProps(); },
+    onTruss: () => { stageSelected = null; renderStageProps(); },
+    onTrussMove: ({ truss, start, fixtures, towers = [] }) => {
+      const end = { ...truss }, ends = fixtures.map(({ fx }) => ({ ...fx.stage }));
+      const towerEnds = towers.map((x) => ({ ...x.t }));
+      Object.assign(truss, start);
+      for (const x of towers) Object.assign(x.t, x.start);
+      for (const { fx, start: fs } of fixtures) fx.stage = fs;
+      mutate(() => {
+        for (const e of [end, ...towerEnds]) { const t = (S.show.stage.trusses || []).find((x) => x.id === e.id); if (t) Object.assign(t, e); }
+        fixtures.forEach(({ fx }, i) => { const f = S.show.fixtures.find((x) => x.id === fx.id); if (f) f.stage = ends[i]; });
+      }, { render: false });
+      renderStageProps();
+    },
     onMove: (moves) => {
       const ends = moves.map(({ fx }) => ({ ...fx.stage }));
       for (const { fx, start } of moves) fx.stage = start;
@@ -3199,7 +3453,51 @@ function wireStage() {
   $('#stage-arrange').addEventListener('click', () => {
     mutate(() => { for (const f of S.show.fixtures) delete f.stage; defaultPlacement(S.show.fixtures); }, { render: false });
   });
+  $('#stage-add-truss').addEventListener('change', (e) => {
+    const type = e.target.value; e.target.value = '';
+    if (!type) return;
+    const st = S.show.stage;
+    const add = type === 'goalpost' ? goalpost(st) : [newTruss(type, st)];
+    mutate(() => { S.show.stage.trusses = [...(S.show.stage.trusses || []), ...add]; }, { render: false });
+    selectTruss(add[add.length - 1].id);
+  });
+  $('#stage-props').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-truss]'); if (!b) return;
+    const t = selectedTruss(); if (!t) return;
+    if (b.dataset.truss === 'delete') {
+      mutate(() => {
+        S.show.stage.trusses = S.show.stage.trusses.filter((x) => x.id !== t.id);
+        for (const f of S.show.fixtures) if (f.stage && f.stage.truss === t.id) delete f.stage.truss;
+      }, { render: false });
+      selectTruss(null);
+    } else if (b.dataset.truss === 'dup') {
+      const copy = { ...t, id: newTruss(t.type, S.show.stage).id };
+      if (t.type === 'tower') copy.x = Math.min(0.98, t.x + 0.1); else copy.z = Math.min(1, t.z + 0.15);
+      mutate(() => { S.show.stage.trusses.push(copy); }, { render: false });
+      selectTruss(copy.id);
+    }
+  });
   $('#stage-props').addEventListener('input', (e) => {
+    const tk = e.target.dataset.tp;
+    if (tk) {
+      const t = selectedTruss(); if (!t) return;
+      const v = Number(e.target.value), size = stageSize(S.show.stage), fl = S.show.stage.floor ?? 0.86;
+      const label = (x) => { if (e.target.nextElementSibling) e.target.nextElementSibling.textContent = x; };
+      if (tk === 'len' && v > 0) t.len = v;
+      if (tk === 'h' && v > 0) t.h = v;
+      if (tk === 'size') t.size = v / 100;
+      if (tk === 'rot') { t.rot = v; label(`${v}°`); }
+      if (tk === 'z') { t.z = v / 100; label(`${Math.round(t.z * size.d * 10) / 10} m`); }
+      if (tk === 'x') t.x = v / 100;
+      if (tk === 'height' && v >= 0) {
+        // raise or lower it; the lights hung on it go with it
+        const ny = Math.max(0.01, Math.min(fl - 0.01, fl * (1 - Math.min(v, size.h) / size.h)));
+        const dy = ny - t.y; t.y = ny;
+        for (const f of S.show.fixtures) if (f.stage && f.stage.truss === t.id) f.stage.y = Math.max(0.02, Math.min(fl, f.stage.y + dy));
+      }
+      markDirty();
+      return;
+    }
     const ss = e.target.dataset.ss;
     if (ss) {
       const v = Number(e.target.value);
@@ -3213,6 +3511,7 @@ function wireStage() {
     if (k === 'angle' || k === 'pitch') { fx.stage[k] = Number(e.target.value); label(`${e.target.value}°`); }
     if (k === 'beam') fx.stage.beam = Number(e.target.value) / 100;
     if (k === 'shape') fx.stage.shape = e.target.value;
+    if (k === 'z' && onFloor(fx.stage, S.show.stage)) { const fl = S.show.stage.floor ?? 0.86; fx.stage.y = fl + Math.max(0.01, Number(e.target.value) / 100) * (1 - fl); }
     if (k === 'z') { fx.stage.z = Number(e.target.value) / 100; label(`${Math.round(fx.stage.z * stageSize(S.show.stage).d * 10) / 10} m`); }
     if (k === 'panRange' || k === 'tiltRange') { const v = Number(e.target.value); if (v >= 20) fx.stage[k] = v; }
     markDirty();
@@ -3221,7 +3520,13 @@ function wireStage() {
     const fx = S.show.fixtures.find((f) => f.id === stageSelected);
     const k = e.target.dataset.sp;
     if (!fx || !k) return;
-    if (k === 'mount') { if (e.target.value) fx.stage.mount = e.target.value; else delete fx.stage.mount; }
+    if (k === 'mount') {
+      const fl = S.show.stage.floor ?? 0.86;
+      const z = depthOf(fx.stage, S.show.stage);
+      if (e.target.value === 'floor') { fx.stage.y = fl + Math.max(0.05, z) * (1 - fl); delete fx.stage.mount; } // stand it on the floor
+      else if (e.target.value === 'hang') { if (fx.stage.y > fl - 0.25) { fx.stage.y = 0.14; fx.stage.z = z; } fx.stage.mount = 'hang'; }
+      else delete fx.stage.mount;
+    }
     else if (k === 'rot') fx.stage.rot = Number(e.target.value);
     else if (k === 'invPan' || k === 'invTilt') fx.stage[k] = e.target.checked;
     else return;
@@ -3363,7 +3668,9 @@ function emptyListMenu(e) {
 
 let tlView = 'wave';
 function applyInspectorPos() {
-  const pos = ['under', 'swap', 'side'].includes(prefs.inspectorPos) ? prefs.inspectorPos : 'under';
+  let pos = ['under', 'swap', 'side'].includes(prefs.inspectorPos) ? prefs.inspectorPos : 'under';
+  // With the timeline hidden, cue info goes beside the cue list so it doesn't vanish with it.
+  if (panelHidden('timeline-panel')) pos = 'side';
   const insp = $('#inspector');
   $(`#insp-slot-${pos}`).appendChild(insp);
   document.body.classList.remove('insp-under', 'insp-swap', 'insp-side');
@@ -3379,7 +3686,64 @@ function setTlView(v) {
   $$('#tl-view button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
   if (v === 'wave') requestAnimationFrame(() => timeline && timeline.draw());
 }
+// ---------------------------------------------------------------- show / hide panels (per page, remembered on this computer)
+const PANELS = {
+  show: [['cuelist-panel', 'Cue list'], ['inspector', 'Cue info'], ['mini-stage-panel', 'Stage view'], ['timeline-panel', 'Lighting timeline']],
+  live: [['live-panel', 'Buttons'], ['live-stage-panel', 'Stage view'], ['live-side', 'Side panel']],
+  scenes: [['scene-list-panel', 'List'], ['scene-editor', 'Editor'], ['fx-stage-panel', 'Stage preview'], ['fx-sandbox-panel', 'Sandbox']],
+  stage: [['stage-toolbar', 'Toolbar'], ['stage-panel', 'Stage view'], ['stage-props', 'Properties']],
+};
+const panelHidden = (id) => (id === 'mini-stage-panel' ? prefs.showStage === false : (prefs.hiddenPanels || []).includes(id));
+function setPanelHidden(id, hidden) {
+  if (id === 'mini-stage-panel') prefs.showStage = !hidden;
+  else prefs.hiddenPanels = [...new Set([...(prefs.hiddenPanels || []).filter((x) => x !== id), ...(hidden ? [id] : [])])];
+  savePrefs();
+  applyPanels();
+}
+function applyPanels() {
+  if ($('#inspector') && typeof applyInspectorPos === 'function' && !applyPanels.busy) { applyPanels.busy = true; try { applyInspectorPos(); } finally { applyPanels.busy = false; } }
+  for (const list of Object.values(PANELS)) for (const [id] of list) { const el = document.getElementById(id); if (el) el.classList.toggle('panel-off', panelHidden(id)); }
+  // a column with nothing left in it goes too, so the rest can use the room
+  for (const id of ['right-col', 'show-top', 'live-right', 'fx-right']) {
+    const el = document.getElementById(id); if (!el) continue;
+    const kids = [...el.querySelectorAll('.panel')];
+    el.classList.toggle('panel-off', kids.length > 0 && kids.every((k) => k.closest('.panel-off')  && k.closest('.panel-off') !== el));
+  }
+  document.body.classList.toggle('no-stage', prefs.showStage === false);
+  if ($('#show-stage-toggle')) $('#show-stage-toggle').checked = prefs.showStage !== false;
+  if ($('#pref-showStage')) $('#pref-showStage').checked = prefs.showStage !== false;
+  if (!$('#panels-menu').classList.contains('hidden')) renderPanelsMenu();
+  window.dispatchEvent(new Event('resize'));
+}
+const currentTab = () => ($('#tabs button.active[data-tab]') || {}).dataset?.tab || 'show';
+function renderPanelsMenu() {
+  const list = PANELS[currentTab()];
+  $('#panels-menu').innerHTML = list
+    ? `<div class="pm-title">Panels on this page</div>${list.map(([id, name]) => `<label><input type="checkbox" data-panel="${id}" ${panelHidden(id) ? '' : 'checked'}/> ${esc(name)}</label>`).join('')}
+       <button class="link" data-act="all">Show all</button>`
+    : '<div class="muted small">This page has just one panel.</div>';
+}
+function wirePanels() {
+  const menu = $('#panels-menu');
+  $('#panels-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = menu.classList.toggle('hidden') === false;
+    if (open) { renderPanelsMenu(); const r = $('#panels-btn').getBoundingClientRect(); menu.style.top = `${r.bottom + 4}px`; menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`; }
+  });
+  menu.addEventListener('click', (e) => e.stopPropagation());
+  menu.addEventListener('change', (e) => { const id = e.target.dataset.panel; if (id) setPanelHidden(id, !e.target.checked); });
+  menu.addEventListener('click', (e) => {
+    if (e.target.dataset.act !== 'all') return;
+    for (const [id] of PANELS[currentTab()] || []) if (panelHidden(id)) { if (id === 'mini-stage-panel') prefs.showStage = true; else prefs.hiddenPanels = (prefs.hiddenPanels || []).filter((x) => x !== id); }
+    savePrefs(); applyPanels();
+  });
+  document.addEventListener('click', () => menu.classList.add('hidden'));
+  $$('#tabs button[data-tab]').forEach((b) => b.addEventListener('click', () => menu.classList.add('hidden')));
+  applyPanels();
+}
+
 function applyShowStage() {
+  applyPanels();
   document.body.classList.toggle('no-stage', prefs.showStage === false);
   $('#show-stage-toggle').checked = prefs.showStage !== false;
   if ($('#pref-showStage')) $('#pref-showStage').checked = prefs.showStage !== false;
@@ -3404,6 +3768,8 @@ async function boot() {
   wireStage();
   startWallClock();
   wireLive();
+  wireKnobs();
+  wirePanels();
   let restored = false;
   try {
     const saved = JSON.parse(localStorage.getItem('msp-autosave') || 'null');
@@ -3447,4 +3813,4 @@ function feedLtc(startSec, durSec) {
   if (!chase.reader) chase.reader = new LtcReader(onChaseFrame);
   chase.reader.push(renderLtc({ startFrames: Math.round(startSec * rateInfo(rate).real), durationSec: durSec, sampleRate: 48000, rate }));
 }
-window.__msp = { S, importFixtureText, renderPatch, StageView, get stageDual() { return stageDual; }, get fxDual() { return fxDual; }, get liveDual() { return liveDual; }, aimScene, aimLive, scenePanTilt, renderStageProps, renderSceneEditor, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
+window.__msp = { S, backToShow, importFixtureText, renderPatch, StageView, get stageDual() { return stageDual; }, get fxDual() { return fxDual; }, get liveDual() { return liveDual; }, aimScene, aimLive, scenePanTilt, renderStageProps, renderSceneEditor, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
