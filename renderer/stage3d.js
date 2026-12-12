@@ -471,7 +471,8 @@ export class Stage3D {
       this.onSelect && this.onSelect(this.selectedId, [...this.selected]);
       if (this.editable) {
         const pos = fixturePos(p.fx, this.stage);
-        this.fxDrag = { fx: p.fx, start: { ...p.fx.stage }, y: pos[1], moved: false };
+        // Alt-drag raises or lowers it (down to the floor); a plain drag slides it across the stage
+        this.fxDrag = { fx: p.fx, start: { ...p.fx.stage }, y: pos[1], pos, lift: e.altKey, moved: false };
       }
       return;
     }
@@ -486,8 +487,27 @@ export class Stage3D {
       const out = new T.Vector3();
       if (!this.ray(e).ray.intersectPlane(new T.Plane(UP, -this.fxDrag.y), out)) return;
       const s = this.fxDrag.fx.stage;
+      const fl = this.stage.floor ?? 0.86;
+      if (this.fxDrag.lift) {
+        // a vertical plane through the fixture, facing the camera
+        const p0 = new T.Vector3(...this.fxDrag.pos);
+        const n = new T.Vector3().subVectors(this.camera.position, p0).setY(0);
+        if (n.lengthSq() < 1e-6) n.set(0, 0, 1);
+        n.normalize();
+        const hit = new T.Vector3();
+        if (!this.ray(e).ray.intersectPlane(new T.Plane().setFromNormalAndCoplanarPoint(n, p0), hit)) return;
+        const h = Math.max(0, Math.min(S.h, hit.y));
+        const z = Math.max(0, Math.min(1, this.fxDrag.pos[2] / S.d));
+        if (h < 0.15) { s.y = fl + z * (1 - fl); delete s.mount; } // on the floor
+        else { s.y = Math.max(0.02, fl * (1 - h / S.h)); s.z = z; }
+        this.fxDrag.moved = true;
+        return;
+      }
+      if (!this.ray(e).ray.intersectPlane(new T.Plane(UP, -this.fxDrag.y), out)) return;
       s.x = Math.max(0.01, Math.min(0.99, out.x / S.w + 0.5));
-      s.z = Math.max(0, Math.min(1, out.z / S.d));
+      const z = Math.max(0, Math.min(1, out.z / S.d));
+      if (s.y > fl + 0.002) s.y = fl + Math.max(0.01, z) * (1 - fl); // standing on the floor: depth lives in its 2D position
+      else s.z = z;
       this.fxDrag.moved = true;
       return;
     }

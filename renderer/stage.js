@@ -183,7 +183,7 @@ export class StageView {
     const d = this.drag;
     const lead = d.starts.find((s) => s.fx === d.fx).start;
     let nx = Math.max(0.01, Math.min(0.99, lead.x + p.x - d.px));
-    let ny = Math.max(0.02, Math.min(0.95, lead.y + p.y - d.py));
+    let ny = Math.max(0.02, Math.min(0.98, lead.y + p.y - d.py));
     const snapGrid = this.snap !== e.shiftKey; // Shift flips snapping for this drag
     if (snapGrid) { nx = Math.round(nx * STAGE_GRID) / STAGE_GRID; ny = Math.round(ny * STAGE_GRID) / STAGE_GRID; }
     const lines = { x: [], y: [] };
@@ -203,7 +203,10 @@ export class StageView {
     const dx = nx - lead.x, dy = ny - lead.y;
     for (const { fx, start } of d.starts) {
       fx.stage.x = Math.max(0.01, Math.min(0.99, start.x + dx));
-      fx.stage.y = Math.max(0.02, Math.min(0.95, start.y + dy));
+      fx.stage.y = Math.max(0.02, Math.min(0.98, start.y + dy));
+      // dropped below the floor line: it stands on the floor, and how far down sets how far downstage
+      const fl = (this.stage && this.stage.floor) ?? 0.86;
+      if (fx.stage.y > fl) { fx.stage.z = Math.min(1, (fx.stage.y - fl) / (1 - fl)); if (fx.stage.mount === 'hang') delete fx.stage.mount; }
     }
     this.guideLines = lines.x.length || lines.y.length ? lines : null;
     d.moved = true;

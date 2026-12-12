@@ -52,3 +52,16 @@ test('library pan / tilt ranges are used', () => {
   assert.ok(near(d, [0, 0, 1], 1e-6));
   assert.deepEqual(stageSize({}), { w: 12, d: 8, h: 6 });
 });
+
+test('below the floor line in 2D = standing on the floor, lower = further downstage', async () => {
+  const { mountOf, depthOf, onFloor } = await import('../renderer/aim.js');
+  const s = { x: 0.5, y: 0.93, shape: 'par' };
+  assert.ok(onFloor(s, stage));
+  assert.equal(mountOf(s, stage), 'floor');
+  assert.ok(Math.abs(depthOf(s, stage) - 0.5) < 1e-9);
+  const p = fixturePos({ stage: s }, stage);
+  assert.equal(p[1], 0);
+  assert.ok(Math.abs(p[2] - 4) < 1e-9);
+  // a floor light points up and hits the air above the stage, not the floor under it
+  assert.ok(beamDir({ stage: s }, stage, null)[1] > 0.99);
+});

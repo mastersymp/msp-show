@@ -57,8 +57,14 @@ export function heightFrac(s, stage) {
   const floor = (stage && stage.floor) ?? 0.86;
   return clamp((floor - s.y) / floor, 0, 1);
 }
-export const mountOf = (s, stage) => s.mount || (heightFrac(s, stage) > 0.3 ? 'hang' : 'floor');
-export const depthOf = (s, stage) => (s.z != null ? s.z : mountOf(s, stage) === 'hang' ? 0.45 : 0.2);
+const floorLine = (stage) => (stage && stage.floor) ?? 0.86;
+// Below the floor line in the 2D view = standing on the floor (lower down = further downstage).
+export const onFloor = (s, stage) => s.y > floorLine(stage) + 0.002;
+export const mountOf = (s, stage) => (onFloor(s, stage) ? 'floor' : s.mount || (heightFrac(s, stage) > 0.3 ? 'hang' : 'floor'));
+export const depthOf = (s, stage) => {
+  if (onFloor(s, stage)) return Math.min(1, (s.y - floorLine(stage)) / (1 - floorLine(stage)));
+  return s.z != null ? s.z : mountOf(s, stage) === 'hang' ? 0.45 : 0.2;
+};
 
 // Fixture position in metres.
 export function fixturePos(fx, stage) {

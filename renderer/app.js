@@ -11,7 +11,7 @@ import { parseMidi, midiKey, describeMidiKey, mscForUs } from './midi.js';
 import { importFixtureFile } from './fixture-import.js';
 import { StageView, SHAPES, DEFAULT_STAGE, defaultPlacement, STAGE_GRID } from './stage.js';
 import { Stage3D } from './stage3d.js';
-import { isMover, panTiltChannels, panTiltValues, readPanTilt, aimAt, panTiltDegrees, panRange, tiltRange, stageSize, mountOf, depthOf } from './aim.js';
+import { isMover, panTiltChannels, panTiltValues, readPanTilt, aimAt, panTiltDegrees, panRange, tiltRange, stageSize, mountOf, depthOf, onFloor } from './aim.js';
 import { ACTIONS, WORKS_WHILE_TYPING, mergeKeymap, defaultKeymap, comboFromEvent, findAction, formatCombo } from './keymap.js';
 import { HELP_SECTIONS } from './help.js';
 
@@ -3001,7 +3001,7 @@ function renderStageProps() {
         <label>Depth <span><input data-ss="d" type="number" min="2" max="40" step="0.5" value="${size.d}" class="num" /> m</span></label>
         <label>Height <span><input data-ss="h" type="number" min="2" max="25" step="0.5" value="${size.h}" class="num" /> m</span></label>
       </div>
-      <p class="muted small">Used by the 3D view and for where moving heads land. In 3D, drag a fixture to move it across the stage (that sets how far downstage it hangs).</p>`;
+      <p class="muted small">Used by the 3D view and for where moving heads land. To stand a light on the floor, drag it below the floor line in 2D (lower = further downstage) or choose <i>On the floor</i>. In 3D, drag a fixture to slide it across the stage, or Alt-drag (Option-drag) to raise it or lower it to the floor.</p>`;
     return;
   }
   const s = fx.stage;
@@ -3013,9 +3013,9 @@ function renderStageProps() {
     <div class="grid col">
       <label>Drawn as <select data-sp="shape">${Object.entries(SHAPES).map(([k, n]) => `<option value="${k}" ${s.shape === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       <label>Mounted <select data-sp="mount">
-        <option value="" ${!mount ? 'selected' : ''}>Automatic (${mountOf(s, S.show.stage) === 'hang' ? 'hung' : 'on the floor'})</option>
+        <option value="" ${!mount && !onFloor(s, S.show.stage) ? 'selected' : ''}>Automatic (${mountOf(s, S.show.stage) === 'hang' ? 'hung' : 'on the floor'})</option>
         <option value="hang" ${mount === 'hang' ? 'selected' : ''}>Hung from the truss</option>
-        <option value="floor" ${mount === 'floor' ? 'selected' : ''}>On the floor</option></select></label>
+        <option value="floor" ${mount === 'floor' || onFloor(s, S.show.stage) ? 'selected' : ''}>On the floor</option></select></label>
       <label title="How far it is from the back wall (left) to the front edge of the stage (right)">Downstage <input data-sp="z" type="range" min="0" max="100" value="${Math.round(depthOf(s, S.show.stage) * 100)}" /> <span>${Math.round(depthOf(s, S.show.stage) * size.d * 10) / 10} m</span></label>
       ${mover ? `
       <label title="Which way the beam goes with Pan at its centre value">Pan centre faces <select data-sp="rot">
@@ -3213,6 +3213,7 @@ function wireStage() {
     if (k === 'angle' || k === 'pitch') { fx.stage[k] = Number(e.target.value); label(`${e.target.value}°`); }
     if (k === 'beam') fx.stage.beam = Number(e.target.value) / 100;
     if (k === 'shape') fx.stage.shape = e.target.value;
+    if (k === 'z' && onFloor(fx.stage, S.show.stage)) { const fl = S.show.stage.floor ?? 0.86; fx.stage.y = fl + Math.max(0.01, Number(e.target.value) / 100) * (1 - fl); }
     if (k === 'z') { fx.stage.z = Number(e.target.value) / 100; label(`${Math.round(fx.stage.z * stageSize(S.show.stage).d * 10) / 10} m`); }
     if (k === 'panRange' || k === 'tiltRange') { const v = Number(e.target.value); if (v >= 20) fx.stage[k] = v; }
     markDirty();
@@ -3221,7 +3222,13 @@ function wireStage() {
     const fx = S.show.fixtures.find((f) => f.id === stageSelected);
     const k = e.target.dataset.sp;
     if (!fx || !k) return;
-    if (k === 'mount') { if (e.target.value) fx.stage.mount = e.target.value; else delete fx.stage.mount; }
+    if (k === 'mount') {
+      const fl = S.show.stage.floor ?? 0.86;
+      const z = depthOf(fx.stage, S.show.stage);
+      if (e.target.value === 'floor') { fx.stage.y = fl + Math.max(0.05, z) * (1 - fl); delete fx.stage.mount; } // stand it on the floor
+      else if (e.target.value === 'hang') { if (fx.stage.y > fl - 0.25) { fx.stage.y = 0.14; fx.stage.z = z; } fx.stage.mount = 'hang'; }
+      else delete fx.stage.mount;
+    }
     else if (k === 'rot') fx.stage.rot = Number(e.target.value);
     else if (k === 'invPan' || k === 'invTilt') fx.stage[k] = e.target.checked;
     else return;
