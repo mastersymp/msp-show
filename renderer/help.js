@@ -158,7 +158,7 @@ export const HELP_SECTIONS = [
         <li><b>Autosave:</b> every change is kept a moment after you make it. If the app or the computer crashes, MSP StageQ opens with your unsaved changes and a green bar asking whether to keep and save them or go back to the last saved version.</li>
         <li><b>Backups:</b> a copy of the show is written every time you save and every few minutes while you're working (Settings → Autosave &amp; backups). The newest 30 per show are kept. Use <b>File → Restore from Backup…</b> to open one.</li>
         <li><b>Saving is crash-safe:</b> the show is written to a temporary file first, so a crash mid-save never damages your show file.</li>
-        <li><b>Updates:</b> when a new version is released, a bar at the top tells you and links to the download page. Turn it off or check by hand in Settings → About, or use Help → Check for Updates.</li>
+        <li><b>Updates:</b> when a new version is released, a bar at the top tells you. Click <b>Install update</b>: StageQ offers to save your show, downloads the new version (with a progress bar), then restarts on it. Because StageQ downloads it itself, a Mac doesn't ask for the Terminal or <i>Open Anyway</i> step. <b>Download page</b> still lets you install by hand. Turn the alert off or check by hand in Settings → About, or use Help → Check for Updates. (On a Mac, StageQ needs to be able to write to the folder it's in, such as Applications, which an administrator account can.)</li>
       </ul>`,
   },
   {

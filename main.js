@@ -3,6 +3,7 @@ const { app, BrowserWindow, ipcMain, dialog, Menu, session, shell, net, powerSav
 const path = require('path');
 const fs = require('fs/promises');
 const { DmxOutputManager } = require('./src/dmx-output');
+const updater = require('./src/updater');
 
 const dmx = new DmxOutputManager();
 let win = null;
@@ -231,6 +232,26 @@ ipcMain.handle('update:latest', async () => {
   } catch (e) { return { error: String(e && e.message || e) }; }
 });
 ipcMain.handle('backup:reveal', () => shell.openPath(backupDir()));
+
+// In-app update: download the new version (no quarantine, so no Terminal step on a Mac),
+// then quit and let the new version take this one's place and start.
+let updating = false;
+ipcMain.handle('update:install', async (e) => {
+  if (updating) return { error: 'An update is already downloading.' };
+  updating = true;
+  try {
+    const u = await updater.prepareUpdate({
+      net, currentVersion: app.getVersion(), exePath: app.getPath('exe'), isPackaged: app.isPackaged, isNewer: updater.isNewer,
+      onProgress: (p) => { try { e.sender.send('update:progress', p); } catch { /* */ } },
+    });
+    u.start();
+    setTimeout(() => { if (win) win.__forceClose = true; app.quit(); }, 400);
+    return { ok: true, version: u.version };
+  } catch (err) {
+    updating = false;
+    return { error: String((err && err.message) || err) };
+  }
+});
 
 ipcMain.handle('show:read', async (_e, p) => {
   try { return JSON.parse(await fs.readFile(p, 'utf8')); } catch { return null; }

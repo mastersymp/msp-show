@@ -606,6 +606,16 @@ app.whenReady().then(async () => {
       return { dur: c.duration, before, afterEnd, afterVol, afterFade, env, insp: document.querySelector('#inspector [data-f="fadeOut"]')?.value };
     })()`);
     check('waveform handles set end, volume and fade out', wh.afterEnd > 0 && wh.afterEnd < wh.dur && wh.afterVol < wh.before.volumeDb && wh.afterFade > 0 && Math.abs(wh.env - 0.5) < 1e-9, JSON.stringify(wh));
+    // In-app update: wired up end to end (a dev run can't install, so it must say so and offer the download page).
+    const up = await js(`(async () => {
+      const m = window.__msp; const was = m.S.dirty; m.S.dirty = false;
+      await m.installUpdate();
+      const bar = document.querySelector('#notice-bar');
+      const r = { shown: !bar.classList.contains('hidden'), text: bar.textContent, buttons: [...bar.querySelectorAll('button')].map((b) => b.textContent) };
+      bar.classList.add('hidden'); m.S.dirty = was;
+      return r;
+    })()`);
+    check('Install update reports clearly when it cannot install', up.shown && /installed app/.test(up.text) && up.buttons.includes('Download page'), JSON.stringify(up));
     // MIDI: a mapped note toggles blackout; MSC GO with a cue number fires that cue; MSC STOP pauses.
     const bo0 = await js(`window.__msp.S.blackout`);
     await js(`(() => { const m = window.__msp; m.mutate(() => { m.midiMap().map['note:1:60'] = 'blackout'; }); m.handleMidi([0x90, 60, 100]); m.handleMidi([0x80, 60, 0]); })()`);

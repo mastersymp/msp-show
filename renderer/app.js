@@ -2031,6 +2031,7 @@ async function renderSettings() {
       <p class="muted small">The fixture library comes from the Open Fixture Library, open-fixture-library.org (MIT licence).</p>
       <label><input type="checkbox" id="pref-checkUpdates" ${P.checkUpdates !== false ? 'checked' : ''}/> Tell me when a new version is available</label>
       <p><button id="check-updates">Check for updates now</button> <span id="update-msg" class="muted small"></span></p>
+      <p class="muted small">When an update is available, <b>Install update</b> downloads it inside StageQ and restarts on the new version, so there's no Terminal or Open Anyway step on a Mac.</p>
       <h3>Support StageQ</h3>
       <p class="muted small">StageQ is free. If it helps your shows, you can support it with a PayPal donation.</p>
       <p><button data-ext="https://paypal.me/OJSymister">Donate in US dollars</button> <button data-ext="https://paypal.me/OSymister">Donate in Jamaican dollars</button></p>`)}
@@ -3622,6 +3623,36 @@ const verParts = (v) => String(v || '').replace(/^v/, '').split(/[.-]/).slice(0,
 function isNewer(a, b) { const x = verParts(a), y = verParts(b); for (let i = 0; i < 3; i++) { if (x[i] !== y[i]) return x[i] > y[i]; } return false; }
 const DOWNLOAD_PAGE = 'https://mastersymp.github.io/msp-stage-q/';
 
+// Install update: the app downloads the new version itself (so a Mac doesn't need the
+// Terminal / Open Anyway step), then restarts on it. Unsaved changes are offered a save first.
+async function installUpdate() {
+  if (!(await confirmDiscard())) return;
+  const bar = $('#notice-bar');
+  bar.dataset.id = 'updating';
+  bar.innerHTML = '<b>Update</b> <span id="upd-text">Getting ready…</span><div class="upd-prog"><div id="upd-fill"></div></div>';
+  bar.onclick = null;
+  bar.classList.remove('hidden');
+  const r = await window.msp.installUpdate();
+  if (r && r.ok) { $('#upd-text').textContent = `Installed ${r.version}. Restarting…`; return; }
+  const err = (r && r.error) || 'Something went wrong.';
+  showBanner('update', `<b>Update</b> <span>${esc(err)}</span>`, [
+    { label: 'Try again', primary: true, run: () => installUpdate() },
+    { label: 'Download page', run: () => window.msp.openExternal(DOWNLOAD_PAGE) },
+    { label: 'Close', run: () => {} },
+  ]);
+}
+function onUpdateProgress(p) {
+  const t = $('#upd-text'), f = $('#upd-fill'); if (!t) return;
+  if (p.phase === 'download') {
+    const pct = p.total ? Math.round((p.received / p.total) * 100) : 0;
+    t.textContent = `Downloading ${p.version}… ${pct}% (${(p.received / 1048576).toFixed(0)} of ${(p.total / 1048576).toFixed(0)} MB)`;
+    if (f) f.style.width = `${pct}%`;
+  } else if (p.phase === 'install') {
+    t.textContent = `Installing ${p.version}. StageQ will restart in a moment…`;
+    if (f) f.style.width = '100%';
+  }
+}
+
 async function checkForUpdates(manual) {
   const msg = (t) => { if ($('#update-msg')) $('#update-msg').textContent = t; };
   msg('Checking…');
@@ -3633,7 +3664,8 @@ async function checkForUpdates(manual) {
       msg(`${rel.tag_name} is available.`);
       if (!manual && localStorage.getItem('msp-update-skip') === rel.tag_name) return rel;
       showBanner('update', `<b>Update</b> <span>MSP StageQ ${esc(rel.tag_name)} is available (you have v${esc(cur)}).</span>`, [
-        { label: 'Download', primary: true, run: () => window.msp.openExternal(DOWNLOAD_PAGE) },
+        { label: 'Install update', primary: true, run: () => installUpdate() },
+        { label: 'Download page', run: () => window.msp.openExternal(DOWNLOAD_PAGE) },
         { label: "What's new", run: () => window.msp.openExternal(rel.html_url) },
         { label: 'Not now', run: () => {} },
         { label: 'Skip this version', run: () => localStorage.setItem('msp-update-skip', rel.tag_name) },
@@ -3829,6 +3861,7 @@ async function boot() {
   wireStage();
   startWallClock();
   wireLive();
+  if (window.msp.onUpdateProgress) window.msp.onUpdateProgress(onUpdateProgress);
   wireKnobs();
   wirePanels();
   let restored = false;
@@ -3874,4 +3907,4 @@ function feedLtc(startSec, durSec) {
   if (!chase.reader) chase.reader = new LtcReader(onChaseFrame);
   chase.reader.push(renderLtc({ startFrames: Math.round(startSec * rateInfo(rate).real), durationSec: durSec, sampleRate: 48000, rate }));
 }
-window.__msp = { S, stopCue, stopOneCue, backToShow, importFixtureText, renderPatch, StageView, get stageDual() { return stageDual; }, get fxDual() { return fxDual; }, get liveDual() { return liveDual; }, aimScene, aimLive, scenePanTilt, renderStageProps, renderSceneEditor, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
+window.__msp = { S, installUpdate, stopCue, stopOneCue, backToShow, importFixtureText, renderPatch, StageView, get stageDual() { return stageDual; }, get fxDual() { return fxDual; }, get liveDual() { return liveDual; }, aimScene, aimLive, scenePanTilt, renderStageProps, renderSceneEditor, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };

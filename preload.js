@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld('msp', {
   revealBackups: () => ipcRenderer.invoke('backup:reveal'),
   readShow: (p) => ipcRenderer.invoke('show:read', p),
   latestRelease: () => ipcRenderer.invoke('update:latest'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  onUpdateProgress: (fn) => ipcRenderer.on('update:progress', (_e, p) => fn(p)),
   onMenu: (fn) => ipcRenderer.on('menu', (_e, cmd) => fn(cmd)),
   pathForFile: (file) => {
     try { return webUtils.getPathForFile(file); } catch { return ''; }
