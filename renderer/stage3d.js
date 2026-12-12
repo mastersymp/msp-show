@@ -170,6 +170,8 @@ export class Stage3D {
       this.setGroup.add(leg);
     }
     this.surfaces = [floor, wall];
+    // what colour the backdrop reflects (an image reflects roughly neutral)
+    this.wallTint = img ? new T.Color(0.85, 0.85, 0.85) : new T.Color(stage.wall || DEFAULT_STAGE.wall);
   }
 
   buildFixtures(fixtures, stage) {
@@ -243,6 +245,9 @@ export class Stage3D {
     const poolGeo = new T.PlaneGeometry(1, 1); geos.push(poolGeo);
     const pool = new T.Mesh(poolGeo, new T.MeshBasicMaterial({ map: this.poolTex, blending: T.AdditiveBlending, depthWrite: false, transparent: true }));
     pool.renderOrder = 1; root.add(pool);
+    // light the set: spill from the beam and bounce off the floor onto the backdrop (like the 2D view)
+    const glowOnWall = () => { const g = new T.PlaneGeometry(1, 1); geos.push(g); const m = new T.Mesh(g, new T.MeshBasicMaterial({ map: this.poolTex, blending: T.AdditiveBlending, depthWrite: false, transparent: true })); m.renderOrder = 1; root.add(m); return m; };
+    const spill = glowOnWall(), bounce = glowOnWall();
     // target ring for movers
     let ring = null, line = null;
     if (isMover(fx)) {
@@ -262,8 +267,8 @@ export class Stage3D {
     const pickables = [];
     root.traverse((o) => { if (o.userData.fx && o.isMesh) pickables.push(o); });
     return {
-      fx, root, head, base, yoke, lens, lensMat, beam, beamMat, glow, pool, ring, line, label, pickables,
-      dispose() { geos.forEach((g) => g.dispose()); lensMat.dispose(); beamMat.dispose(); glow.material.dispose(); pool.material.dispose(); ring?.material.dispose(); ring?.children[0]?.material.dispose(); line?.material.dispose(); if (label) { label.material.map.dispose(); label.material.dispose(); } },
+      fx, root, head, base, yoke, lens, lensMat, beam, beamMat, glow, pool, spill, bounce, ring, line, label, pickables,
+      dispose() { geos.forEach((g) => g.dispose()); lensMat.dispose(); spill.material.dispose(); bounce.material.dispose(); beamMat.dispose(); glow.material.dispose(); pool.material.dispose(); ring?.material.dispose(); ring?.children[0]?.material.dispose(); line?.material.dispose(); if (label) { label.material.map.dispose(); label.material.dispose(); } },
     };
   }
 
@@ -331,6 +336,27 @@ export class Stage3D {
       it.pool.scale.set(rad * 2.6, (rad * 2.6) / cosI, 1); // stretched along the throw
       if (normal === UP) it.pool.rotateZ(-Math.atan2(dir.x, dir.z));
       it.pool.material.color.copy(col).multiplyScalar(I * 0.8);
+      // spill and bounce on the backdrop: what colour the set turns, from the mix of lights on it
+      const realistic = stage.realistic !== false && I > 0.01;
+      it.spill.visible = it.bounce.visible = false;
+      if (realistic) {
+        const S = stageSize(stage);
+        const mid = P.clone().addScaledVector(dir, Math.min(len, S.h * 1.5) * 0.5);
+        const near = 1 / (1 + Math.max(0, mid.z) * 0.22); // further from the wall, less spill on it
+        const sz = Math.max(1.8, Math.min(len, S.h * 1.5) * 1.2);
+        it.spill.visible = true;
+        it.spill.position.set(mid.x, Math.max(0.4, Math.min(S.h - 0.3, mid.y)), 0.015);
+        it.spill.scale.set(sz, sz * 1.15, 1);
+        it.spill.material.color.copy(col).multiply(this.wallTint).multiplyScalar(I * 0.75 * near);
+        if (hit.surface === 'floor') {
+          const bn = 1 / (1 + E.z * 0.3);
+          const bs = Math.max(2.2, rad * 4.5);
+          it.bounce.visible = true;
+          it.bounce.position.set(E.x, Math.min(S.h * 0.4, bs * 0.3), 0.012);
+          it.bounce.scale.set(bs * 1.4, bs, 1);
+          it.bounce.material.color.copy(col).multiply(this.wallTint).multiplyScalar(I * 0.55 * bn);
+        }
+      }
       if (I > 0.01) lit.push({ it, I, col, P, E, half, air: hit.surface === 'air' });
       if (it.ring) {
         const onSurface = hit.surface !== 'air';
