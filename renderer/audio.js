@@ -131,9 +131,8 @@ export class AudioEngine {
     if (cue.timecode && cue.timecode.enabled && this.ltcEnabled) {
       run.ltc = this.ltcBufferFor(cue, buffer.duration);
     }
-    const fadeIn = from <= (cue.startAt || 0) + 0.01 ? Math.max(0, Number(cue.fadeIn) || 0) : 0;
-    gain.gain.setValueAtTime(fadeIn > 0 ? 0 : vol, ctx.currentTime);
-    if (fadeIn > 0) gain.gain.linearRampToValueAtTime(vol, ctx.currentTime + fadeIn);
+    // Fade in only when it starts from the top (not when you play from the middle).
+    run.env = { startAt: cue.startAt || 0, fadeIn: from <= (cue.startAt || 0) + 0.01 ? Math.max(0, Number(cue.fadeIn) || 0) : 0, fadeOut: Math.max(0, Number(cue.fadeOut) || 0) };
     this._startSources(run, from);
     return run;
   }
@@ -161,6 +160,34 @@ export class AudioEngine {
     run.sources = sources;
     run.startCtx = when;
     run.offset = from;
+    this._scheduleEnvelope(run, from, when);
+  }
+
+  // Level at file position `pos`: volume x fade in x fade out (linear ramps).
+  envelopeAt(run, pos) {
+    const e = run.env || {};
+    let k = 1;
+    if (e.fadeIn > 0) k *= Math.max(0, Math.min(1, (pos - e.startAt) / e.fadeIn));
+    if (e.fadeOut > 0) k *= Math.max(0, Math.min(1, (run.end - pos) / e.fadeOut));
+    return run.vol * k;
+  }
+
+  // Schedule the gain from file position `pos` (heard at context time `at`) to the end.
+  _scheduleEnvelope(run, pos, at) {
+    if (run.stopping) return;
+    const g = run.gain.gain, e = run.env || {};
+    g.cancelScheduledValues(this.ctx.currentTime);
+    g.setValueAtTime(this.envelopeAt(run, pos), Math.max(this.ctx.currentTime, at));
+    const pts = [e.startAt + (e.fadeIn || 0), run.end - (e.fadeOut || 0), run.end].filter((p) => p > pos + 0.001).sort((a, b) => a - b);
+    for (const p of pts) g.linearRampToValueAtTime(this.envelopeAt(run, p), at + (p - pos));
+  }
+
+  // Change fades while it plays (dragging the handles on the waveform).
+  setEnvelope(run, { fadeIn, fadeOut }) {
+    if (!run.env) return;
+    if (fadeIn != null && run.env.fadeIn !== 0) run.env.fadeIn = Math.max(0, fadeIn);
+    if (fadeOut != null) run.env.fadeOut = Math.max(0, fadeOut);
+    if (!run.paused) this._scheduleEnvelope(run, this.position(run), this.ctx.currentTime);
   }
 
   _stopSources(run) {
@@ -196,9 +223,7 @@ export class AudioEngine {
 
   setVolume(run, db) {
     run.vol = dbToGain(db);
-    const g = run.gain.gain;
-    g.cancelScheduledValues(this.ctx.currentTime);
-    g.setTargetAtTime(run.vol, this.ctx.currentTime, 0.03);
+    if (!run.paused) this._scheduleEnvelope(run, this.position(run), this.ctx.currentTime);
   }
 
   stop(run, fade = 0) {

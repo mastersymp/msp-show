@@ -403,3 +403,7 @@ canvas.stage3d:active { cursor: grabbing; }
 #fx-right:has(#fx-sandbox-panel.panel-off) #fx-stage-panel { max-height: none; }
 #tab-stage:has(#stage-panel.panel-off) #stage-props { flex: 1; width: auto; }
 #right-col:has(#mini-stage-panel.panel-off) #inspector { flex: 1; }
+
+/* in-app update progress */
+.upd-prog { flex: 1; max-width: 320px; height: 8px; border-radius: 4px; background: rgba(0,0,0,.15); overflow: hidden; margin-left: 10px; }
+#upd-fill { height: 100%; width: 0; background: var(--msp-gradient, var(--acc)); transition: width .15s; }

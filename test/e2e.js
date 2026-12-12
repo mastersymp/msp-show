@@ -580,6 +580,42 @@ app.whenReady().then(async () => {
       return { r1, r2, r3 };
     })()`);
     check('stop one cue leaves the others running', so.r1 === true && so.r2 === false && so.r3 === true, JSON.stringify(so));
+    // Waveform handles: drag END in, the volume line down and the fade-out square left; one undo puts it back.
+    const wh = await js(`(async () => {
+      const m = window.__msp, S = m.S, tl = m.timeline;
+      document.querySelector('#tabs button[data-tab="show"]').click();
+      const c = S.show.cues.find((x) => x.type === 'audio');
+      S.selectedCueId = c.id; m.renderAll();
+      await new Promise((r) => setTimeout(r, 300));
+      const before = { endAt: c.endAt || 0, volumeDb: c.volumeDb, fadeOut: c.fadeOut || 0 };
+      const cv = document.querySelector('#tl-canvas'), r = cv.getBoundingClientRect();
+      const ev = (type, x, y, el) => (el || window).dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: r.left + x, clientY: r.top + y, button: 0 }));
+      const drag = (x0, y0, x1, y1) => { ev('mousedown', x0, y0, cv); ev('mousemove', (x0 + x1) / 2, (y0 + y1) / 2); ev('mousemove', x1, y1); ev('mouseup', x1, y1); };
+      let p = tl.trimPoints();
+      const mid = (tl.waveTop + tl.waveBot) / 2;
+      drag(p.end, mid + 20, p.end - tl.w * 0.2, mid + 20);
+      const afterEnd = c.endAt;
+      p = tl.trimPoints();
+      drag((p.fi[0] + p.fo[0]) / 2, p.vy, (p.fi[0] + p.fo[0]) / 2, p.vy + 25);
+      const afterVol = c.volumeDb;
+      p = tl.trimPoints();
+      drag(p.fo[0], p.fo[1], p.fo[0] - tl.w * 0.05, p.fo[1]);
+      const afterFade = c.fadeOut;
+      const env = m.audio.envelopeAt({ env: { startAt: 0, fadeIn: 2, fadeOut: 2 }, end: 10, vol: 1 }, 9);
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, ctrlKey: true, bubbles: true }));
+      return { dur: c.duration, before, afterEnd, afterVol, afterFade, env, insp: document.querySelector('#inspector [data-f="fadeOut"]')?.value };
+    })()`);
+    check('waveform handles set end, volume and fade out', wh.afterEnd > 0 && wh.afterEnd < wh.dur && wh.afterVol < wh.before.volumeDb && wh.afterFade > 0 && Math.abs(wh.env - 0.5) < 1e-9, JSON.stringify(wh));
+    // In-app update: wired up end to end (a dev run can't install, so it must say so and offer the download page).
+    const up = await js(`(async () => {
+      const m = window.__msp; const was = m.S.dirty; m.S.dirty = false;
+      await m.installUpdate();
+      const bar = document.querySelector('#notice-bar');
+      const r = { shown: !bar.classList.contains('hidden'), text: bar.textContent, buttons: [...bar.querySelectorAll('button')].map((b) => b.textContent) };
+      bar.classList.add('hidden'); m.S.dirty = was;
+      return r;
+    })()`);
+    check('Install update reports clearly when it cannot install', up.shown && /installed app/.test(up.text) && up.buttons.includes('Download page'), JSON.stringify(up));
     // MIDI: a mapped note toggles blackout; MSC GO with a cue number fires that cue; MSC STOP pauses.
     const bo0 = await js(`window.__msp.S.blackout`);
     await js(`(() => { const m = window.__msp; m.mutate(() => { m.midiMap().map['note:1:60'] = 'blackout'; }); m.handleMidi([0x90, 60, 100]); m.handleMidi([0x80, 60, 0]); })()`);

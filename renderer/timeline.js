@@ -6,6 +6,7 @@ const RULER = 22;
 const ROW = 24;          // height of the chase/effect row inside the lane
 const LANE = 54;         // top row: chase/effect blocks, bottom row: look flags
 const SNAP_PX = 6;       // magnetic distance to other markers
+const DB_MAX = 12; // the volume handle's top (drag to the bottom for silence)
 export const isLayer = (ev) => ev.kind === 'chase' || ev.kind === 'effect';
 
 export class Timeline {
@@ -21,6 +22,9 @@ export class Timeline {
     this.selectedId = null;
     this.startAt = 0;
     this.endAt = 0;
+    this.fadeIn = 0;
+    this.fadeOut = 0;
+    this.volumeDb = 0;
     this.viewStart = 0;
     this.viewDur = 0;
     this.follow = true;
@@ -41,7 +45,11 @@ export class Timeline {
     new ResizeObserver(() => this.draw()).observe(canvas);
   }
 
-  setCue({ peaks, duration, events, info, startAt, endAt, keepView }) {
+  setCue({ peaks, duration, events, info, startAt, endAt, fadeIn, fadeOut, volumeDb, keepView }) {
+    if (this.drag && this.drag.type === 'trim') return; // don't fight the handle being dragged
+    this.fadeIn = Number(fadeIn) || 0;
+    this.fadeOut = Number(fadeOut) || 0;
+    this.volumeDb = Number(volumeDb) || 0;
     const changed = duration !== this.duration;
     this.peaks = peaks;
     this.duration = duration || 0;
@@ -109,6 +117,42 @@ export class Timeline {
     return null;
   }
 
+  // ---- trim / fade / volume handles on the waveform
+  get endEff() { return this.endAt > 0 && this.endAt < this.duration ? this.endAt : this.duration; }
+  get waveTop() { return RULER; }
+  get waveBot() { return this.h - LANE; }
+  // Fader-style taper: more room near 0 dB, silent at the bottom, +12 dB at the top.
+  volY(db = this.volumeDb) {
+    const gmax = Math.pow(10, DB_MAX / 20);
+    const k = db <= -60 ? 0 : Math.pow(Math.min(gmax, Math.pow(10, db / 20)) / gmax, 0.25);
+    return this.waveBot - 6 - k * (this.waveBot - this.waveTop - 22);
+  }
+  yDb(y) {
+    const k = Math.max(0, Math.min(1, (this.waveBot - 6 - y) / (this.waveBot - this.waveTop - 22)));
+    if (k < 0.06) return -60; // all the way down = silent
+    return Math.max(-59.5, Math.min(DB_MAX, 20 * Math.log10(Math.pow(k, 4) * Math.pow(10, DB_MAX / 20))));
+  }
+  trimPoints() {
+    const vy = this.volY();
+    return {
+      start: this.tx(this.startAt), end: this.tx(this.endEff),
+      fi: [this.tx(this.startAt + this.fadeIn), vy], fo: [this.tx(this.endEff - this.fadeOut), vy], vy,
+    };
+  }
+  hitTrim(e) {
+    if (!this.duration || this.handles === false) return null;
+    const { x, y } = this.evtX(e);
+    if (y < this.waveTop || y > this.waveBot) return null;
+    const p = this.trimPoints();
+    if (Math.hypot(x - p.fo[0], y - p.fo[1]) <= 8) return 'fadeOut';
+    if (Math.hypot(x - p.fi[0], y - p.fi[1]) <= 8) return 'fadeIn';
+    if (Math.abs(x - p.start) <= 5) return 'start';
+    if (Math.abs(x - p.end) <= 5) return 'end';
+    if (Math.abs(y - p.vy) <= 5 && x > p.fi[0] && x < p.fo[0]) return 'vol';
+    return null;
+  }
+  trimValues() { return { startAt: this.startAt, endAt: this.endAt, fadeIn: this.fadeIn, fadeOut: this.fadeOut, volumeDb: this.volumeDb }; }
+
   hitEvent(e) {
     const { x, y } = this.evtX(e);
     const laneTop = this.h - LANE;
@@ -139,6 +183,12 @@ export class Timeline {
 
   onDown(e) {
     if (e.button !== 0 || !this.duration) return;
+    const trim = this.hitTrim(e);
+    if (trim) {
+      this.drag = { type: 'trim', what: trim, before: this.trimValues(), startX: this.evtX(e).x, startY: this.evtX(e).y, moved: false };
+      this.draw();
+      return;
+    }
     const hit = this.hitEvent(e);
     if (hit) {
       const ev = hit.ev;
@@ -159,6 +209,9 @@ export class Timeline {
   onMove(e) {
     if (!this.drag) {
       if (e.target === this.canvas && this.duration) {
+        const trim = this.hitTrim(e);
+        if (trim) { this.canvas.style.cursor = trim === 'vol' ? 'ns-resize' : trim === 'fadeIn' || trim === 'fadeOut' ? 'grab' : 'ew-resize'; this.hover = trim; this.draw(); return; }
+        if (this.hover) { this.hover = null; this.draw(); }
         const hit = this.hitEvent(e);
         this.canvas.style.cursor = hit ? (hit.part === 'resize' ? 'ew-resize' : 'grab') : 'default';
       }
@@ -166,6 +219,36 @@ export class Timeline {
     }
     const { x } = this.evtX(e);
     const d = this.drag;
+    if (d.type === 'trim') {
+      if (Math.abs(x - d.startX) > 1 || Math.abs(this.evtX(e).y - d.startY) > 1) d.moved = true;
+      if (!d.moved) return;
+      const b = d.before, dur = this.duration;
+      const t = Math.max(0, Math.min(dur, this.xt(x)));
+      const snapT = (v) => (this.snapStep > 0 && !e.altKey ? this.snap(v, null, false).t : v);
+      const r2 = (v) => Math.round(v * 100) / 100;
+      const bEnd = b.endAt > 0 && b.endAt < dur ? b.endAt : dur;
+      if (d.what === 'start') {
+        this.startAt = r2(Math.max(0, Math.min(bEnd - 0.5 - b.fadeOut, snapT(t))));
+        this.fadeIn = Math.min(b.fadeIn, Math.max(0, bEnd - this.startAt - b.fadeOut));
+      } else if (d.what === 'end') {
+        const v = r2(Math.max(b.startAt + 0.5 + b.fadeIn, Math.min(dur, snapT(t))));
+        this.endAt = v >= dur - 0.02 ? 0 : v;
+        this.fadeOut = Math.min(b.fadeOut, Math.max(0, this.endEff - b.startAt - b.fadeIn));
+      } else if (d.what === 'fadeIn') {
+        this.fadeIn = r2(Math.max(0, Math.min(bEnd - b.startAt - b.fadeOut, t - b.startAt)));
+      } else if (d.what === 'fadeOut') {
+        this.fadeOut = r2(Math.max(0, Math.min(bEnd - b.startAt - b.fadeIn, bEnd - t)));
+      }
+      if (d.what === 'vol' || ((d.what === 'fadeIn' || d.what === 'fadeOut') && e.shiftKey)) {
+        let db = this.yDb(this.evtX(e).y);
+        if (db > -60) { db = Math.round(db * 2) / 2; if (Math.abs(db) <= 0.75) db = 0; }
+        this.volumeDb = db;
+      }
+      this.guide = d.what === 'start' ? { t: this.startAt, kind: null } : d.what === 'end' ? { t: this.endEff, kind: null } : null;
+      this.draw();
+      this.cb.onTrimming && this.cb.onTrimming(this.trimValues(), d.what);
+      return;
+    }
     if (d.type === 'move' || d.type === 'resize') {
       if (Math.abs(x - d.startX) > 2) d.moved = true;
       if (!d.moved) return;
@@ -202,6 +285,7 @@ export class Timeline {
     const d = this.drag;
     this.drag = null;
     this.guide = null;
+    if (d.type === 'trim') { if (d.moved) this.cb.onTrimCommit && this.cb.onTrimCommit(this.trimValues(), d.before); this.draw(); return; }
     if ((d.type === 'move' || d.type === 'resize') && d.moved) this.cb.onCommit && this.cb.onCommit(d.ev, d.before);
     this.draw();
   }
@@ -317,6 +401,9 @@ export class Timeline {
       }
     }
 
+    // start / end trim, fades and volume (drag them)
+    if (this.handles !== false) this.drawTrim(g, W);
+
     // ruler
     g.fillStyle = '#1c1c16'; g.fillRect(0, 0, W, RULER);
     g.fillStyle = '#a3a394'; g.strokeStyle = '#3a3a30';
@@ -410,6 +497,62 @@ export class Timeline {
       g.lineWidth = 1;
     }
   }
+}
+
+Timeline.prototype.drawTrim = function drawTrim(g, W) {
+  const p = this.trimPoints(), top = this.waveTop, bot = this.waveBot;
+  const act = (k) => (this.drag && this.drag.type === 'trim' && this.drag.what === k) || this.hover === k;
+  // envelope: up from silence at the start, across at the volume, down to silence at the end
+  g.strokeStyle = 'rgba(140, 210, 255, 0.9)'; g.lineWidth = act('vol') ? 2.5 : 1.5;
+  g.beginPath(); g.moveTo(p.start, bot - 2); g.lineTo(p.fi[0], p.vy); g.lineTo(p.fo[0], p.vy); g.lineTo(p.end, bot - 2); g.stroke();
+  g.fillStyle = 'rgba(140, 210, 255, 0.10)';
+  g.beginPath(); g.moveTo(p.start, bot); g.lineTo(p.fi[0], p.vy); g.lineTo(p.fo[0], p.vy); g.lineTo(p.end, bot); g.closePath(); g.fill();
+  // 0 dB reference while dragging the volume
+  if (act('vol')) { g.setLineDash([3, 4]); g.strokeStyle = 'rgba(255,255,255,0.25)'; g.lineWidth = 1; const y0 = this.volY(0); g.beginPath(); g.moveTo(0, y0); g.lineTo(W, y0); g.stroke(); g.setLineDash([]); }
+  // start and end lines with tabs
+  const tab = (x, label, left, on) => {
+    g.strokeStyle = on ? '#ffffff' : '#8cd2ff'; g.lineWidth = on ? 2 : 1.5;
+    g.beginPath(); g.moveTo(Math.round(x) + 0.5, top); g.lineTo(Math.round(x) + 0.5, bot); g.stroke();
+    g.fillStyle = on ? '#ffffff' : '#8cd2ff';
+    const tw = 34;
+    g.beginPath(); roundRectPath(g, left ? x - tw : x, top + 1, tw, 15, 3); g.fill();
+    g.fillStyle = '#0d1b24'; g.font = '600 10px Figtree, system-ui, sans-serif';
+    g.fillText(label, (left ? x - tw : x) + 6, top + 12);
+  };
+  tab(p.start, 'START', false, act('start'));
+  tab(p.end, 'END', true, act('end'));
+  // fade handles
+  for (const [k, pt, val] of [['fadeIn', p.fi, this.fadeIn], ['fadeOut', p.fo, this.fadeOut]]) {
+    const on = act(k);
+    g.fillStyle = on ? '#ffffff' : '#8cd2ff'; g.strokeStyle = '#0d1b24'; g.lineWidth = 1.5;
+    g.beginPath(); g.rect(pt[0] - 5, pt[1] - 5, 10, 10); g.fill(); g.stroke();
+    if (on || val > 0) {
+      g.font = '10px Figtree, system-ui, sans-serif'; g.fillStyle = '#8cd2ff';
+      const s = `${k === 'fadeIn' ? 'fade in' : 'fade out'} ${val.toFixed(1)}s`;
+      const tw = g.measureText(s).width;
+      pill(g, s, k === 'fadeIn' ? pt[0] + 8 : pt[0] - tw - 18, pt[1] - 20, on);
+    }
+  }
+  // volume label
+  const vs = this.volumeDb <= -60 ? 'silent' : `${this.volumeDb > 0 ? '+' : ''}${this.volumeDb.toFixed(1)} dB`;
+  g.font = '600 10px Figtree, system-ui, sans-serif';
+  const vx = Math.max(p.fi[0] + 60, Math.min(p.fo[0] - 70, (p.fi[0] + p.fo[0]) / 2));
+  if (p.fo[0] - p.fi[0] > 170) pill(g, `vol ${vs}`, vx - 30, p.vy - 20, act('vol'));
+  g.lineWidth = 1;
+};
+function pill(g, text, x, y, on) {
+  g.font = '600 10px Figtree, system-ui, sans-serif';
+  const w = g.measureText(text).width + 10;
+  g.fillStyle = on ? 'rgba(255,255,255,0.95)' : 'rgba(10,22,30,0.85)';
+  g.beginPath(); roundRectPath(g, x, y, w, 15, 3); g.fill();
+  g.fillStyle = on ? '#0d1b24' : '#8cd2ff';
+  g.fillText(text, x + 5, y + 11);
+}
+function roundRectPath(g, x, y, w, h, r) {
+  g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+  g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+  g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath();
 }
 
 function niceStep(raw) {
