@@ -122,7 +122,7 @@ export class Stage3D {
     this.scene.add(this.ambient);
     this.spots = [];
     for (let i = 0; i < MAX_SPOTS; i++) {
-      const s = new T.SpotLight(0xffffff, 0, 0, 0.3, 0.55, 0);
+      const s = new T.SpotLight(0xffffff, 0, 0, 0.3, 0.9, 1.3); // soft edge, brighter in the middle, falls off with distance
       this.scene.add(s); this.scene.add(s.target);
       this.spots.push(s);
     }
@@ -144,7 +144,13 @@ export class Stage3D {
     this.setKey = key;
     for (const o of [...this.setGroup.children]) { this.setGroup.remove(o); o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); }
     this.scene.background = new T.Color(stage.background || DEFAULT_STAGE.background);
-    const floorMat = new T.MeshStandardMaterial({ color: new T.Color(stage.floorTone || DEFAULT_STAGE.floorTone), roughness: 0.85 });
+    const floorMat = new T.MeshStandardMaterial({ color: new T.Color(stage.floorTone || DEFAULT_STAGE.floorTone), roughness: 0.62, metalness: 0.05 }); // a little sheen, like a stage deck
+    if (!this.floorLm) {
+      const c = document.createElement('canvas'); c.width = 256; c.height = 192;
+      this.floorLmCanvas = c;
+      this.floorLm = new T.CanvasTexture(c);
+    }
+    floorMat.lightMap = this.floorLm; floorMat.lightMapIntensity = 2.4;
     const floor = new T.Mesh(new T.PlaneGeometry(S.w, S.d), floorMat);
     floor.rotation.x = -Math.PI / 2; floor.position.set(0, 0, S.d / 2);
     this.setGroup.add(floor);
@@ -161,6 +167,15 @@ export class Stage3D {
       const aspect = img.naturalWidth / img.naturalHeight, wa = S.w / S.h;
       if (aspect > wa) { tex.repeat.set(wa / aspect, 1); tex.offset.set((1 - wa / aspect) / 2, 0); } else { tex.repeat.set(1, aspect / wa); tex.offset.set(0, (1 - aspect / wa) / 2); }
     } else wallMat = new T.MeshStandardMaterial({ color: new T.Color(stage.wall || DEFAULT_STAGE.wall), roughness: 0.9 });
+    // Light the set: a soft light map of spill, wash and floor bounce on the backdrop,
+    // multiplied by the backdrop's own colour (or image), so colours mix like on a real cyc.
+    if (!this.wallLm) {
+      const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+      this.wallLmCanvas = c;
+      this.wallLm = new T.CanvasTexture(c);
+    }
+    wallMat.lightMap = this.wallLm;
+    wallMat.lightMapIntensity = 4.5;
     const wall = new T.Mesh(new T.PlaneGeometry(S.w, S.h), wallMat);
     wall.position.set(0, S.h / 2, 0); this.setGroup.add(wall);
     // black masking legs at the sides
@@ -245,9 +260,6 @@ export class Stage3D {
     const poolGeo = new T.PlaneGeometry(1, 1); geos.push(poolGeo);
     const pool = new T.Mesh(poolGeo, new T.MeshBasicMaterial({ map: this.poolTex, blending: T.AdditiveBlending, depthWrite: false, transparent: true }));
     pool.renderOrder = 1; root.add(pool);
-    // light the set: spill from the beam and bounce off the floor onto the backdrop (like the 2D view)
-    const glowOnWall = () => { const g = new T.PlaneGeometry(1, 1); geos.push(g); const m = new T.Mesh(g, new T.MeshBasicMaterial({ map: this.poolTex, blending: T.AdditiveBlending, depthWrite: false, transparent: true })); m.renderOrder = 1; root.add(m); return m; };
-    const spill = glowOnWall(), bounce = glowOnWall();
     // target ring for movers
     let ring = null, line = null;
     if (isMover(fx)) {
@@ -267,8 +279,8 @@ export class Stage3D {
     const pickables = [];
     root.traverse((o) => { if (o.userData.fx && o.isMesh) pickables.push(o); });
     return {
-      fx, root, head, base, yoke, lens, lensMat, beam, beamMat, glow, pool, spill, bounce, ring, line, label, pickables,
-      dispose() { geos.forEach((g) => g.dispose()); lensMat.dispose(); spill.material.dispose(); bounce.material.dispose(); beamMat.dispose(); glow.material.dispose(); pool.material.dispose(); ring?.material.dispose(); ring?.children[0]?.material.dispose(); line?.material.dispose(); if (label) { label.material.map.dispose(); label.material.dispose(); } },
+      fx, root, head, base, yoke, lens, lensMat, beam, beamMat, glow, pool, ring, line, label, pickables,
+      dispose() { geos.forEach((g) => g.dispose()); lensMat.dispose(); beamMat.dispose(); glow.material.dispose(); pool.material.dispose(); ring?.material.dispose(); ring?.children[0]?.material.dispose(); line?.material.dispose(); if (label) { label.material.map.dispose(); label.material.dispose(); } },
     };
   }
 
@@ -336,28 +348,7 @@ export class Stage3D {
       it.pool.scale.set(rad * 2.6, (rad * 2.6) / cosI, 1); // stretched along the throw
       if (normal === UP) it.pool.rotateZ(-Math.atan2(dir.x, dir.z));
       it.pool.material.color.copy(col).multiplyScalar(I * 0.8);
-      // spill and bounce on the backdrop: what colour the set turns, from the mix of lights on it
-      const realistic = stage.realistic !== false && I > 0.01;
-      it.spill.visible = it.bounce.visible = false;
-      if (realistic) {
-        const S = stageSize(stage);
-        const mid = P.clone().addScaledVector(dir, Math.min(len, S.h * 1.5) * 0.5);
-        const near = 1 / (1 + Math.max(0, mid.z) * 0.22); // further from the wall, less spill on it
-        const sz = Math.max(1.8, Math.min(len, S.h * 1.5) * 1.2);
-        it.spill.visible = true;
-        it.spill.position.set(mid.x, Math.max(0.4, Math.min(S.h - 0.3, mid.y)), 0.015);
-        it.spill.scale.set(sz, sz * 1.15, 1);
-        it.spill.material.color.copy(col).multiply(this.wallTint).multiplyScalar(I * 0.75 * near);
-        if (hit.surface === 'floor') {
-          const bn = 1 / (1 + E.z * 0.3);
-          const bs = Math.max(2.2, rad * 4.5);
-          it.bounce.visible = true;
-          it.bounce.position.set(E.x, Math.min(S.h * 0.4, bs * 0.3), 0.012);
-          it.bounce.scale.set(bs * 1.4, bs, 1);
-          it.bounce.material.color.copy(col).multiply(this.wallTint).multiplyScalar(I * 0.55 * bn);
-        }
-      }
-      if (I > 0.01) lit.push({ it, I, col, P, E, half, air: hit.surface === 'air' });
+      if (I > 0.01) lit.push({ it, I, col, P, E, half, rad, dir: d, surface: hit.surface, air: hit.surface === 'air' });
       if (it.ring) {
         const onSurface = hit.surface !== 'air';
         it.ring.visible = true;
@@ -374,19 +365,107 @@ export class Stage3D {
       }
       if (it.label) it.label.position.set(P.x, P.y + (hang ? 0.62 : -0.45), P.z);
     }
+    this.paintWall(stage, lit);
     // real spotlights for the brightest beams, painted pools for the rest
     lit.sort((a, b) => b.I - a.I);
     this.spots.forEach((s, i) => {
       const l = lit[i];
       if (!l) { s.intensity = 0; return; }
       s.position.copy(l.P); s.target.position.copy(l.E); s.target.updateMatrixWorld();
-      s.angle = Math.min(1.45, l.half * 1.25); s.penumbra = 0.55;
-      s.color.copy(l.col); s.intensity = l.I * LIGHT_GAIN;
+      s.angle = Math.min(1.45, l.half * 1.45); s.penumbra = 0.9;
+      const dist = Math.max(1, l.P.distanceTo(l.E));
+      s.color.copy(l.col); s.intensity = l.I * LIGHT_GAIN * 2.2 * Math.pow(dist, 1.3) / 4;
     });
     for (let i = MAX_SPOTS; i < lit.length; i++) lit[i].it.pool.visible = !lit[i].air;
     this.applyCam();
     this.renderer.render(this.scene, this.camera);
     this.drawReadout();
+  }
+
+  // The backdrop's light map: each lit fixture's beam spills a soft glow on the wall behind
+  // it (less the further downstage it hangs), and pools on the floor bounce light up the
+  // bottom of the wall. Blurred, and added together, so overlapping colours mix.
+  paintWall(stage, lit) {
+    const c = this.wallLmCanvas; if (!c) return;
+    const g = c.getContext('2d');
+    const W = c.width, H = c.height, S = stageSize(stage);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.filter = 'none';
+    g.globalCompositeOperation = 'source-over';
+    g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+    if (stage.realistic !== false) {
+      g.globalCompositeOperation = 'lighter';
+      g.filter = `blur(${Math.round(W / 40)}px)`;
+      const X = (x) => (x / S.w + 0.5) * W, Y = (y) => (1 - y / S.h) * H, R = (m) => (m / S.w) * W;
+      for (const l of lit) {
+        const rgb = `${Math.round(l.col.r * 255)},${Math.round(l.col.g * 255)},${Math.round(l.col.b * 255)}`;
+        const c0 = (a) => `rgba(${rgb},${Math.max(0, Math.min(1, a))})`;
+        const P = l.P, E = l.E;
+        const far = 1 / (1 + Math.max(0, (P.z + Math.max(0, E.z)) / 2) * 0.28); // light far downstage barely reaches the wall
+        const I = l.I * far;
+        // the beam's shape, seen on the wall behind it
+        const x0 = X(P.x), y0 = Y(P.y), x1 = X(E.x), y1 = Y(Math.max(0, E.y));
+        const len = Math.hypot(x1 - x0, y1 - y0) || 1;
+        const nx = -(y1 - y0) / len, ny = (x1 - x0) / len;
+        const hw = Math.max(R(0.25), R(l.rad) * 1.2);
+        const cone = g.createLinearGradient(x0, y0, x1, y1);
+        cone.addColorStop(0, c0(0.55 * I)); cone.addColorStop(1, c0(0.3 * I));
+        g.fillStyle = cone;
+        g.beginPath();
+        g.moveTo(x0 + nx * R(0.15), y0 + ny * R(0.15)); g.lineTo(x0 - nx * R(0.15), y0 - ny * R(0.15));
+        g.lineTo(x1 - nx * hw, y1 - ny * hw); g.lineTo(x1 + nx * hw, y1 + ny * hw); g.closePath(); g.fill();
+        // soft wash around it
+        const mx = (x0 + x1) / 2, my = (y0 + y1) / 2, wr = Math.max(hw * 1.8, len * 0.6);
+        const wash = g.createRadialGradient(mx, my, 0, mx, my, wr);
+        wash.addColorStop(0, c0(0.4 * I)); wash.addColorStop(1, c0(0));
+        g.fillStyle = wash; g.beginPath(); g.arc(mx, my, wr, 0, Math.PI * 2); g.fill();
+        // glow around the lens
+        const gr = R(1.3);
+        const lg = g.createRadialGradient(x0, y0, 0, x0, y0, gr);
+        lg.addColorStop(0, c0(0.45 * I)); lg.addColorStop(1, c0(0));
+        g.fillStyle = lg; g.beginPath(); g.arc(x0, y0, gr, 0, Math.PI * 2); g.fill();
+        // bounce off the floor pool up the bottom of the wall
+        if (l.surface === 'floor') {
+          const bI = l.I / (1 + E.z * 0.35);
+          const br = Math.max(R(2.2), R(l.rad) * 3.2);
+          const bx = X(E.x);
+          const b = g.createRadialGradient(bx, H, 0, bx, H, br);
+          b.addColorStop(0, c0(0.6 * bI)); b.addColorStop(1, c0(0));
+          g.fillStyle = b; g.beginPath(); g.arc(bx, H, br, 0, Math.PI * 2); g.fill();
+        }
+        // a beam that hits the wall: a bright, soft-edged spot
+        if (l.surface === 'wall') {
+          const sr = Math.max(R(0.4), R(l.rad) * 1.3);
+          const sp = g.createRadialGradient(x1, y1, 0, x1, y1, sr);
+          sp.addColorStop(0, c0(0.9 * l.I)); sp.addColorStop(0.6, c0(0.5 * l.I)); sp.addColorStop(1, c0(0));
+          g.fillStyle = sp; g.beginPath(); g.arc(x1, y1, sr, 0, Math.PI * 2); g.fill();
+        }
+      }
+      g.filter = 'none';
+    }
+    this.wallLm.needsUpdate = true;
+    // the floor: a wide, soft glow around every pool, so pools blend into each other
+    const f = this.floorLmCanvas; if (!f) return;
+    const fg = f.getContext('2d');
+    const FW = f.width, FH = f.height;
+    fg.filter = 'none'; fg.globalCompositeOperation = 'source-over';
+    fg.fillStyle = '#000'; fg.fillRect(0, 0, FW, FH);
+    if (stage.realistic !== false) {
+      fg.globalCompositeOperation = 'lighter';
+      fg.filter = `blur(${Math.round(FW / 48)}px)`;
+      // plane UVs: x across, v = 0 at the front edge (rotated plane), so canvas top = back wall
+      const FX = (x) => (x / S.w + 0.5) * FW, FZ = (z) => (z / S.d) * FH, FR = (m) => (m / S.w) * FW;
+      for (const l of lit) {
+        if (l.surface !== 'floor') continue;
+        const rgb = `${Math.round(l.col.r * 255)},${Math.round(l.col.g * 255)},${Math.round(l.col.b * 255)}`;
+        const x = FX(l.E.x), z = FZ(l.E.z), r = Math.max(FR(1.2), FR(l.rad) * 2.6);
+        const gr = fg.createRadialGradient(x, z, 0, x, z, r);
+        gr.addColorStop(0, `rgba(${rgb},${Math.min(1, 0.5 * l.I)})`); gr.addColorStop(0.5, `rgba(${rgb},${Math.min(1, 0.22 * l.I)})`); gr.addColorStop(1, `rgba(${rgb},0)`);
+        fg.fillStyle = gr; fg.beginPath(); fg.arc(x, z, r, 0, Math.PI * 2); fg.fill();
+      }
+      fg.filter = 'none';
+    }
+    this.floorLm.needsUpdate = true;
   }
 
   drawReadout() {
