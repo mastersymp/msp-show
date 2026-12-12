@@ -47,7 +47,9 @@ app.whenReady().then(async () => {
   const js = (code) => win.webContents.executeJavaScript(code);
   try {
     await sleep(800);
-    const helpOpen = await js(`!document.querySelector('#help').classList.contains('hidden')`);
+    // The guide opens shortly after the splash; give a slow start-up a few seconds.
+    let helpOpen = false;
+    for (let i = 0; i < 30 && !helpOpen; i++) { helpOpen = await js(`!document.querySelector('#help').classList.contains('hidden')`); if (!helpOpen) await sleep(200); }
     check('How to Use opens on first launch', helpOpen);
     await js(`document.querySelector('#help-close').click()`);
     await js(`(async () => {
@@ -587,6 +589,25 @@ app.whenReady().then(async () => {
       return { unit, shown, ms };
     })()`);
     check('GO protection is shown and set in seconds', gg.unit === 's' && Number(gg.shown) < 10 && gg.ms === 750, JSON.stringify(gg));
+    // Report a bug: the dialog previews the email (description, version, recent log) and the log file exists.
+    const bug = await js(`(async () => {
+      window.__msp.openBugReport();
+      await new Promise((r) => setTimeout(r, 400));
+      const w = document.querySelector('#bug-what'); w.value = 'GO did nothing on cue 4'; w.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 700));
+      const pre = document.querySelector('#bug-preview').textContent;
+      const box = document.querySelector('#bug-log'); box.checked = false; box.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 300));
+      const noLog = document.querySelector('#bug-preview').textContent;
+      box.checked = true; box.dispatchEvent(new Event('change', { bubbles: true }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await new Promise((r) => setTimeout(r, 100));
+      return { pre, noLog, closed: document.querySelector('#bug-dlg').classList.contains('hidden'), runs: window.__msp.S.runs.size };
+    })()`);
+    const logFile = path.join(tmp, 'userData', 'logs', 'stageq.log');
+    const logText = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
+    check('Report a Bug previews the email with description, version, DMX and recent log; Esc closes it', /GO did nothing on cue 4/.test(bug.pre) && /MSP StageQ \d+\.\d+\.\d+/.test(bug.pre) && /DMX output:/.test(bug.pre) && /Recent log/.test(bug.pre) && !/Recent log/.test(bug.noLog) && bug.closed, JSON.stringify(bug).slice(0, 400));
+    check('log file notes start-up and DMX connects', /INFO  app: MSP StageQ .* started/.test(logText) && /dmx: /.test(logText), logText.slice(0, 300));
     // Presets: add a chase preset (it makes its scenes) and an effect preset.
     const pr = await js(`(async () => {
       const S = window.__msp.S; const n0 = S.show.chases.length, e0 = S.show.effects.length;

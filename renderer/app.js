@@ -164,6 +164,7 @@ function sceneInfo(id) {
 }
 
 function toast(msg, kind = 'info') {
+  if (kind === 'error' && window.msp.log) window.msp.log('warn', 'message', msg);
   const t = $('#toast');
   t.textContent = msg;
   t.className = `show ${kind}`;
@@ -2053,6 +2054,7 @@ async function renderSettings() {
       <p class="muted small">The fixture library comes from the Open Fixture Library, open-fixture-library.org (MIT licence).</p>
       <label><input type="checkbox" id="pref-checkUpdates" ${P.checkUpdates !== false ? 'checked' : ''}/> Tell me when a new version is available</label>
       <p><button id="check-updates">Check for updates now</button> <span id="update-msg" class="muted small"></span></p>
+      <p><button id="set-report-bug">Report a bug…</button> <button id="set-show-log" class="link">Show log file</button></p>
       <p class="muted small">When an update is available, <b>Install update</b> downloads it inside StageQ and restarts on the new version, so there's no Terminal or Open Anyway step on a Mac.</p>
       <h3>Support StageQ</h3>
       <p class="muted small">StageQ is free. If it helps your shows, you can support it with a PayPal donation.</p>
@@ -2590,6 +2592,7 @@ async function onMenu(cmd) {
   }
   else if (cmd === 'check-updates') checkForUpdates(true);
   else if (cmd === 'support') openHelp('support');
+  else if (cmd === 'report-bug') openBugReport();
   else if (cmd === 'request-close') {
     if (S.runs.size && prefs.confirmQuit && !confirm('Audio is still playing. Quit MSP StageQ anyway?')) return;
     if (await confirmDiscard()) {
@@ -2689,6 +2692,8 @@ function onKey(e) {
   if (capturing) { captureKey(e); return; }
   if (!$('#ctxmenu').classList.contains('hidden')) { if (e.key === 'Escape') { e.preventDefault(); closeMenu(); return; } closeMenu(); }
   if (liveCapture) { captureLiveKey(e); return; }
+  // Report a Bug is open: typing goes to it (Esc closes it; press Esc again to panic).
+  if (!$('#bug-dlg').classList.contains('hidden')) { if (e.key === 'Escape') { e.preventDefault(); closeBugReport(); } return; }
   if (!$('#help').classList.contains('hidden') && e.key === 'Escape' && !e.repeat) { e.preventDefault(); closeHelp(); return; }
   const combo = comboFromEvent(e);
   const action = findAction(keymap, combo);
@@ -2810,6 +2815,7 @@ function wireEvents() {
   document.addEventListener('click', (e) => { const b = e.target.closest('[data-ext]'); if (b) { e.preventDefault(); window.msp.openExternal(b.dataset.ext); } });
   $('#help').addEventListener('click', (e) => {
     if (e.target.id === 'help') closeHelp();
+    if (e.target.dataset.act === 'report-bug') { openBugReport(); return; }
     const id = e.target.dataset.help;
     if (id) $(`#help-${id}`)?.scrollIntoView({ behavior: 'smooth' });
   });
@@ -3312,6 +3318,8 @@ function wireEvents() {
     if (t.id === 'bk-restore') onMenu('restore-backup');
     if (t.id === 'bk-reveal') window.msp.revealBackups();
     if (t.id === 'check-updates') checkForUpdates(true);
+    if (t.id === 'set-report-bug') openBugReport();
+    if (t.id === 'set-show-log') window.msp.revealLog();
     if (t.id === 'out-rescan') renderSettings();
     if (t.id === 'open-help') openHelp();
     if (t.dataset.sec) $(`#set-${t.dataset.sec}`)?.scrollIntoView({ behavior: 'smooth' });
@@ -3970,6 +3978,47 @@ function setUiTheme(v) {
   else document.documentElement.dataset.theme = v;
 }
 
+// ---------------------------------------------------------------- report a bug
+
+function bugDmxText() {
+  const o = S.show.settings.output, st = S.dmxStatus;
+  if (!o.type || o.type === 'none') return 'off';
+  return `${outName(st)}${st && st.connected ? ' (connected)' : ` (not connected${st && st.error ? `: ${st.error}` : ''})`}`;
+}
+async function refreshBugPreview() {
+  const text = await window.msp.bugPreview({ what: $('#bug-what').value, includeLog: $('#bug-log').checked, dmx: bugDmxText() });
+  $('#bug-preview').textContent = text;
+  return text;
+}
+function openBugReport() {
+  if (!$('#help').classList.contains('hidden')) closeHelp();
+  $('#bug-msg').textContent = '';
+  $('#bug-dlg').classList.remove('hidden');
+  refreshBugPreview();
+  setTimeout(() => $('#bug-what').focus(), 30);
+}
+function closeBugReport() { $('#bug-dlg').classList.add('hidden'); }
+function wireBugReport() {
+  let t = null;
+  $('#bug-what').addEventListener('input', () => { clearTimeout(t); t = setTimeout(refreshBugPreview, 250); });
+  $('#bug-log').addEventListener('change', refreshBugPreview);
+  $('#bug-close').addEventListener('click', closeBugReport);
+  $('#bug-dlg').addEventListener('click', (e) => { if (e.target.id === 'bug-dlg') closeBugReport(); });
+  $('#bug-reveal').addEventListener('click', () => window.msp.revealLog());
+  $('#bug-copy').addEventListener('click', async () => { await window.msp.bugCopy(await refreshBugPreview()); $('#bug-msg').textContent = 'Copied. Paste it into an email to mastersymproductions@outlook.com.'; });
+  $('#bug-send').addEventListener('click', async () => {
+    const r = await window.msp.bugEmail(await refreshBugPreview());
+    $('#bug-msg').textContent = r && r.error
+      ? "Couldn't open your email app. The report is copied: paste it into an email to mastersymproductions@outlook.com."
+      : `Your email app should open with the report${r && r.trimmed ? ' (the log was shortened to fit; the full report is copied, so you can paste it or attach the log file)' : ''}. It's also copied, in case it doesn't.`;
+  });
+  // Errors in the window go to the log too (a few per minute at most).
+  let n = 0, since = Date.now();
+  const note = (msg) => { if (Date.now() - since > 60000) { n = 0; since = Date.now(); } if (++n <= 20) window.msp.log('error', 'script', msg); };
+  window.addEventListener('error', (e) => note(`${e.message} at ${(e.filename || '').split('/').pop()}:${e.lineno}`));
+  window.addEventListener('unhandledrejection', (e) => note(`unhandled: ${(e.reason && (e.reason.stack || e.reason.message)) || e.reason}`));
+}
+
 // ---------------------------------------------------------------- boot
 
 async function boot() {
@@ -3983,6 +4032,7 @@ async function boot() {
   wireKnobs();
   wirePanels();
   wireDmxMenu();
+  wireBugReport();
   let restored = false;
   try {
     const saved = JSON.parse(localStorage.getItem('msp-autosave') || 'null');
@@ -4026,4 +4076,4 @@ function feedLtc(startSec, durSec) {
   if (!chase.reader) chase.reader = new LtcReader(onChaseFrame);
   chase.reader.push(renderLtc({ startFrames: Math.round(startSec * rateInfo(rate).real), durationSec: durSec, sampleRate: 48000, rate }));
 }
-window.__msp = { S, installUpdate, stopCue, stopOneCue, backToShow, importFixtureText, renderPatch, StageView, get stageDual() { return stageDual; }, get fxDual() { return fxDual; }, get liveDual() { return liveDual; }, aimScene, aimLive, scenePanTilt, renderStageProps, renderSceneEditor, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
+window.__msp = { S, openBugReport, installUpdate, stopCue, stopOneCue, backToShow, importFixtureText, renderPatch, StageView, get stageDual() { return stageDual; }, get fxDual() { return fxDual; }, get liveDual() { return liveDual; }, aimScene, aimLive, scenePanTilt, renderStageProps, renderSceneEditor, handleMidi, chase, chaseTime, feedLtc, midiMap, get prefs() { return prefs; }, panic, setHouse, backupNow, checkForUpdates, isNewer, enterSandbox, leaveSandbox, go, fireCue, addAudioFiles, addEventAt, stopAll, connectOutput, renderAll, mutate, pressLive, unpressLive, releaseAllLive, renderLive, get audio() { return audio; }, get timeline() { return timeline; } };
